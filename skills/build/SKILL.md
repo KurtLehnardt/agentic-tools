@@ -171,6 +171,20 @@ Dispatch the planner (`subagent_type="plan"`, `model: "opus"`) with the ledger, 
 8. Risks and conflicts with existing code.
 9. A coverage table: every requirement ID → covering step numbers. Any requirement with zero steps is flagged explicitly, never omitted.
 
+### Plan lint (before the architect gate)
+
+Mechanical plan checks are run by a script, not by the architect. Have the planner also write `.claude/build/plan.json`: its steps as an ordered `tasks` list in the Phase 4 manifest schema (`task_id`, `complexity`, `requirements`, `deferred_requirements`, `owned_files` for EXCLUSIVE files, `shared_files`, `depends_on`). Write `.claude/build/ledger.json` from the approved ledger rows. Then run, with `CTL` the absolute path to this skill's `scripts/build-ctl`:
+
+```bash
+"$CTL" lint-plan --plan .claude/build/plan.json --requirements .claude/build/ledger.json --json
+```
+
+- Exit 2: an input file is malformed. Fix the JSON and re-run.
+- Any `error` finding: send the findings back to the planner as blocking issues and re-run Phase 1. Do not dispatch the architect.
+- `summary.errors` is 0: dispatch the architect and pass it the report. The architect then reviews design only. It cites the report as evidence for A1, A8, and the file-overlap part of A4, and does not re-derive coverage, dependency order, or file overlap by hand. Warnings (concurrency) go to the human in the Phase 4.5 preview.
+
+Rule ids, input schemas, and exit codes are in `references/build-ctl.md`.
+
 ---
 
 ## Phase 2: ARCHITECT GATE
@@ -284,6 +298,8 @@ Write `.claude/build/tasks/tNN.json` — `gate-check.sh` reads this:
   "diff_base": null
 }
 ```
+
+If the manifests differ from the linted plan, rebuild `.claude/build/plan.json` from them in dispatch order and re-run `build-ctl lint-plan` before Phase 4.5.
 
 `diff_base` is `null` until dispatch. For a task with `depends_on`, the orchestrator records the assembly head sha there (see Phase 5, "Incremental assembly"); `gate-check.sh` ignores it, the orchestrator passes it as `BUILD_DIFF_BASE`.
 
@@ -634,6 +650,7 @@ On failure, always report the **criterion** that failed and its evidence — nev
 
 **Included:**
 - `scripts/gate-check.sh` — the deterministic mechanical gate. Needs bash, git, python3. Project-agnostic: every command comes from `config.json`.
+- `scripts/build-ctl` — the deterministic control plane (python3, standard library only). `lint-plan` runs the mechanical plan checks before the architect gate. Documented in `references/build-ctl.md`; tests in `tests/`.
 
 **Reference prompts:**
 - `references/architect-review-prompt.md` — Phase 2 architect gate: 8 blocking criteria, `|||ARCHITECT_VERDICT|||`, SPEC_CONFLICT protocol.

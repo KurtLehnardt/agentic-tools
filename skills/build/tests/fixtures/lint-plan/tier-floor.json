@@ -1,0 +1,15 @@
+{
+  "tasks": [
+    {"task_id": "t01", "description": "Scaffold server and dependencies", "complexity": "S",
+     "requirements": ["R-001"], "owned_files": ["package.json", "src/server.ts"], "depends_on": []},
+    {"task_id": "t02", "description": "Guard create endpoint", "complexity": "S",
+     "requirements": ["R-001"], "owned_files": ["src/middleware/requireAuth.ts"], "depends_on": ["t01"]},
+    {"task_id": "t03", "description": "Paginated list endpoint", "complexity": "M",
+     "requirements": ["R-002"], "deferred_requirements": ["R-003"],
+     "owned_files": ["src/items/list.ts", "db/migrations/002_add_index.sql"], "depends_on": ["t01"]},
+    {"task_id": "t04", "description": "Show author name on items", "complexity": "S",
+     "requirements": ["R-002"], "owned_files": ["src/items/author.ts"], "depends_on": ["t01"]},
+    {"task_id": "t05", "description": "Store payment reference", "complexity": "L",
+     "requirements": ["R-001"], "owned_files": ["src/items/payment.ts"], "depends_on": ["t01"]}
+  ]
+}

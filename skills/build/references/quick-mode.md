@@ -72,6 +72,8 @@ The planner applies the **Phase 4 file-ownership protocol** from SKILL.md by ref
 
 Write each task to `.claude/build/tasks/tNN.json` in the manifest schema `gate-check.sh` reads. There is no architect gate and no product gate; the planner's output goes straight to the CHECKPOINT.
 
+Before the CHECKPOINT, write the same tasks in order as `.claude/build/plan.json` and the checklist rows as `.claude/build/ledger.json`, then run `build-ctl lint-plan` (see `references/build-ctl.md`). Send `error` findings back to the planner; show warnings at the CHECKPOINT. `LP-TIER-001` applies the full pipeline's L floor, which is stricter than the quick-mode floor; since quick mode runs M and L on sonnet, raising a flagged task to L costs nothing.
+
 ## CHECKPOINT
 
 The single human stop. Show: the checklist, the task table (id, description, R-IDs, tier, owned and shared files, dependencies), any proposed `config.json` additions, and the max concurrency. If the baseline has red checks, state: "main has N failing checks: [names]; workers judged on delta; these won't get fixed unless a requirement covers them." Ask: "Proceed?"

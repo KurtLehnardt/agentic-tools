@@ -1,0 +1,13 @@
+{
+  "tasks": [
+    {"task_id": "t01", "description": "Scaffold server and dependencies", "complexity": "S", "turn_budget": 20,
+     "requirements": ["R-001"], "owned_files": ["package.json", "src/server.ts"], "shared_files": [], "depends_on": []},
+    {"task_id": "t02", "description": "Create endpoint", "complexity": "M", "turn_budget": 35,
+     "requirements": ["R-001"], "owned_files": ["src/items/create.ts", "tests/items/create.spec.ts"],
+     "shared_files": ["src/routes.ts"], "depends_on": ["t01"]},
+    {"task_id": "t03", "description": "Paginated list endpoint", "complexity": "M",
+     "requirements": ["R-002"], "deferred_requirements": ["R-003"],
+     "owned_files": ["src/items/list.ts", "tests/items/list.spec.ts"],
+     "shared_files": ["src/routes.ts"], "depends_on": ["t01"]}
+  ]
+}
