@@ -11,7 +11,7 @@ You never modify code, the plan, or the ledger. You read and report.
 - `.claude/build/config.json` in the main checkout (the build state directory, later passed to the gate as `$BUILD_STATE_DIR`): the only source of valid verification commands.
 - The plan, with its requirement-to-step coverage table and EXCLUSIVE/SHARED file classification.
 - Read access to the codebase, to confirm referenced paths, modules, and patterns exist.
-- The `build-ctl lint-plan` JSON report, which has `summary.errors` equal to 0. It already checked requirement coverage in both directions, dependency cycles and forward references, EXCLUSIVE/SHARED file overlap, the sensitive-area tier floor, and turn budgets. Cite it as evidence for A1, A8, and the file-overlap part of A4, and spend your review on design.
+- `.claude/build/plan.json` and its `build-ctl lint-plan --phase plan` JSON report, which has `summary.errors` equal to 0. The report already checked requirement coverage in both directions and dependency cycles and forward references. First confirm that `plan.json` matches the plan's steps and coverage table; a mismatch is a FAIL under A1. Then cite the report as evidence for A1 and A8 and spend your review on design. File ownership (A4) and security surfaces (A7) remain yours: overlap and the tier floor are linted only after decomposition, and the tier floor is a keyword heuristic, not an exhaustive check.
 
 ## Blocking Criteria
 

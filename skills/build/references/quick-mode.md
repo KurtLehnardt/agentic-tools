@@ -21,7 +21,7 @@ Q5 FIX       → at most one fix round, then hand to human
 
 | Role | Model | Notes |
 | --- | --- | --- |
-| Planner | sonnet | One dispatch. |
+| Planner | sonnet | One dispatch, plus at most one re-dispatch to fix `build-ctl lint-plan` errors. |
 | Worker S | haiku | |
 | Worker M | sonnet | |
 | Worker L / XL | sonnet | Split XL into smaller tasks before dispatch. |
@@ -64,7 +64,7 @@ Workers are then gated on delta: a check already red at baseline is `known_faili
 
 ## Q1: PLAN
 
-Dispatch **one** planner subagent (sonnet) that explores the codebase and returns plan and decomposition in a single pass. Give it the checklist, `config.json`, and these instructions: do not edit files; return a task manifest only.
+Dispatch **one** planner subagent (sonnet) that explores the codebase and returns plan and decomposition in a single pass (re-dispatched at most once, only to fix lint errors; see below). Give it the checklist, `config.json`, and these instructions: do not edit files; return a task manifest only.
 
 Required output, per task: `task_id` (`t01`…), short description, `requirements` (R-IDs), `owned_files`, `shared_files`, `depends_on`, `complexity` (S/M/L/XL), and model tier per the table above.
 
@@ -72,7 +72,7 @@ The planner applies the **Phase 4 file-ownership protocol** from SKILL.md by ref
 
 Write each task to `.claude/build/tasks/tNN.json` in the manifest schema `gate-check.sh` reads. There is no architect gate and no product gate; the planner's output goes straight to the CHECKPOINT.
 
-Before the CHECKPOINT, write the same tasks in order as `.claude/build/plan.json` and the checklist rows as `.claude/build/ledger.json`, then run `build-ctl lint-plan` (see `references/build-ctl.md`). Send `error` findings back to the planner; show warnings at the CHECKPOINT. `LP-TIER-001` applies the full pipeline's L floor, which is stricter than the quick-mode floor; since quick mode runs M and L on sonnet, raising a flagged task to L costs nothing.
+Before the CHECKPOINT, write the same tasks in order as `.claude/build/plan.json` (you write it; the planner does not edit files) and the checklist rows as `.claude/build/ledger.json`, then run `"$CTL" lint-plan --phase manifest --plan .claude/build/plan.json --requirements .claude/build/ledger.json --json`, with `CTL` the absolute path to this skill's `scripts/build-ctl` (see `references/build-ctl.md`). On exit 1, re-dispatch the planner once with the error findings and lint again. Show any errors that remain, and all warnings, at the CHECKPOINT; the human decides whether to proceed. `LP-TIER-001` applies the full pipeline's L floor, which is stricter than the quick-mode floor; since quick mode runs M and L on sonnet, raising a flagged task to L costs nothing.
 
 ## CHECKPOINT
 

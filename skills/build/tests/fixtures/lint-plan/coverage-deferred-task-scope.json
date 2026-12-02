@@ -1,0 +1,9 @@
+{
+  "tasks": [
+    {"task_id": "t01", "description": "Scaffold server and dependencies", "complexity": "S",
+     "requirements": ["R-001"], "owned_files": ["package.json", "src/server.ts"], "depends_on": []},
+    {"task_id": "t02", "description": "Paginated list endpoint", "complexity": "M",
+     "requirements": [], "deferred_requirements": ["R-002", "R-003"],
+     "owned_files": ["src/items/list.ts"], "depends_on": ["t01"]}
+  ]
+}

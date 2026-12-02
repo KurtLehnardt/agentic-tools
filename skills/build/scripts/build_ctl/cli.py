@@ -1,10 +1,11 @@
 """Command-line interface for build-ctl.
 
 Exit codes for every subcommand:
-    0  clean: the command ran and found nothing
-    1  findings: the command ran and reported at least one finding
-    2  bad input: usage error, unreadable file, invalid JSON, or a document that
-       does not match its schema (nothing was judged)
+    0  no errors: the command ran and found nothing, or only warnings
+    1  errors: the command ran and reported at least one error-severity finding
+    2  bad input or internal failure: usage error, unreadable file, invalid JSON,
+       a document that does not match its schema, or an unexpected exception
+       (nothing was judged)
 """
 
 import argparse
@@ -15,7 +16,7 @@ from build_ctl import __version__
 from build_ctl import lint_plan
 
 EXIT_CLEAN = 0
-EXIT_FINDINGS = 1
+EXIT_ERRORS = 1
 EXIT_BAD_INPUT = 2
 
 
@@ -45,11 +46,19 @@ def build_parser():
             "Check a plan against the requirements ledger: coverage in both "
             "directions, dependency cycles and forward references, EXCLUSIVE/SHARED "
             "file overlap, the sensitive-area tier floor, turn budgets, and "
-            "concurrency. Exit 0 clean, 1 findings, 2 bad input."
+            "concurrency. Exit 0 no errors, 1 errors, 2 bad input."
         ),
     )
     lp.add_argument("--plan", required=True, help="Path to plan.json.")
     lp.add_argument("--requirements", required=True, help="Path to ledger.json.")
+    lp.add_argument(
+        "--phase",
+        choices=lint_plan.PHASES,
+        default=lint_plan.DEFAULT_PHASE,
+        help=("plan: coverage and dependency checks on Phase 1 steps, before the "
+              "architect gate. manifest: every check, on Phase 4 task manifests "
+              "(default: %(default)s)."),
+    )
     lp.add_argument("--json", action="store_true", help="Emit the build-ctl/lint-plan/v1 JSON report.")
     lp.add_argument(
         "--max-concurrent",
@@ -63,7 +72,8 @@ def build_parser():
 
 def _cmd_lint_plan(args, stdout, stderr):
     try:
-        report = lint_plan.run(args.plan, args.requirements, max_concurrent=args.max_concurrent)
+        report = lint_plan.run(args.plan, args.requirements,
+                               max_concurrent=args.max_concurrent, phase=args.phase)
     except lint_plan.InputError as exc:
         stderr.write("build-ctl lint-plan: %s\n" % exc)
         return EXIT_BAD_INPUT
@@ -71,7 +81,7 @@ def _cmd_lint_plan(args, stdout, stderr):
         stdout.write(json.dumps(report, indent=2, sort_keys=False) + "\n")
     else:
         stdout.write(lint_plan.render_text(report))
-    return EXIT_CLEAN if report["ok"] else EXIT_FINDINGS
+    return EXIT_CLEAN if report["ok"] else EXIT_ERRORS
 
 
 def main(argv=None, stdout=None, stderr=None):
@@ -83,4 +93,8 @@ def main(argv=None, stdout=None, stderr=None):
     except SystemExit as exc:
         # argparse exits 2 on usage errors and 0 for --help/--version.
         return exc.code if isinstance(exc.code, int) else EXIT_BAD_INPUT
-    return args.func(args, stdout, stderr)
+    try:
+        return args.func(args, stdout, stderr)
+    except Exception as exc:  # noqa: BLE001 - a crash must never look like "findings"
+        stderr.write("build-ctl: internal error: %s: %s\n" % (type(exc).__name__, exc))
+        return EXIT_BAD_INPUT

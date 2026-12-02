@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """build-ctl entry point. Run it by absolute path, for example:
 
-    "$SKILL_DIR/scripts/build-ctl" lint-plan --plan plan.json --requirements ledger.json
+    "$CTL" lint-plan --phase plan --plan plan.json --requirements ledger.json
+
+where CTL is the absolute path to this file (skills/build/scripts/build-ctl).
 
 The package lives next to this file in build_ctl/, so no install step is needed.
 """
@@ -9,6 +11,8 @@ The package lives next to this file in build_ctl/, so no install step is needed.
 import os
 import sys
 
+# Do not leave __pycache__ directories behind in the skill directory.
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 from build_ctl.cli import main  # noqa: E402
