@@ -344,26 +344,26 @@ emits:
   - build.run.aborted
 handles:
   - build.run.started -> build.topology.checked, build.ledger.approval_requested, build.baseline.captured, build.tasks.decomposed, build.spec.conflicted, build.run.escalated
-  - human.decision.recorded -> build.ledger.approval_requested, build.ledger.approved, build.plan.drafted, build.spec.conflicted, build.tasks.decomposed, build.swarm.started, build.task.dispatched, build.fix.dispatched, build.task.abandoned, build.run.rolled_back, build.run.aborted
-  - build.ledger.approved -> build.plan.drafted, build.task.dispatched, build.spec.conflicted, build.run.escalated
+  - human.decision.recorded -> build.ledger.approval_requested, build.ledger.approved, build.plan.drafted, build.spec.conflicted, build.tasks.decomposed, build.swarm.started, build.task.dispatched, build.fix.dispatched, build.task.abandoned, build.run.rolled_back, build.run.aborted, build.judge.approved, build.judge.revise_requested, build.judge.blocked, build.judge.malformed, build.final_judge.approved, build.final_judge.revise_requested, build.final_judge.malformed, build.resolver.dispatched, build.gate.passed, build.gate.failed, build.integration_gate.passed, build.integration_gate.failed, build.architect.approved, build.architect.revise_requested, build.executive.approved, build.executive.revise_requested, build.pr.opened, build.review.passed, build.review.revise_requested, build.review.malformed, build.run.escalated
+  - build.ledger.approved -> build.plan.drafted, build.task.dispatched, build.spec.conflicted, build.run.escalated, build.judge.approved, build.judge.revise_requested, build.judge.blocked, build.judge.malformed, build.final_judge.approved, build.final_judge.revise_requested, build.final_judge.malformed, build.integration_gate.passed, build.integration_gate.failed
   - build.plan.drafted -> build.architect.approved, build.architect.revise_requested, build.spec.conflicted, build.run.escalated
-  - build.architect.revise_requested -> build.plan.drafted, build.spec.conflicted, build.phase.escalated
+  - build.architect.revise_requested -> build.plan.drafted, build.spec.conflicted, build.phase.escalated, build.run.escalated
   - build.architect.approved -> build.executive.approved, build.executive.revise_requested, build.spec.conflicted, build.run.escalated
-  - build.executive.revise_requested -> build.plan.drafted, build.spec.conflicted, build.phase.escalated
+  - build.executive.revise_requested -> build.plan.drafted, build.spec.conflicted, build.phase.escalated, build.run.escalated
   - build.executive.approved -> build.tasks.decomposed
   - build.spec.conflicted -> build.ledger.approval_requested, build.run.escalated
   - build.tasks.decomposed -> build.baseline.captured, build.dispatch.approval_requested, build.run.escalated
   - build.baseline.captured -> build.dispatch.approval_requested
-  - build.swarm.started -> build.task.dispatched, build.swarm.completed
+  - build.swarm.started -> build.task.dispatched, build.swarm.completed, build.run.escalated
   - build.task.dispatched -> build.task.completed, build.task.blocked, build.spec.conflicted
-  - build.task.blocked -> build.task.dispatched, build.task.superseded, build.task.abandoned, build.task.escalated
+  - build.task.blocked -> build.task.dispatched, build.task.superseded, build.task.abandoned, build.task.escalated, build.run.escalated
   - build.task.superseded -> build.tasks.decomposed, build.run.escalated
   - build.task.completed -> build.gate.passed, build.gate.failed, build.run.escalated
-  - build.gate.failed -> build.judge.discarded, build.fix.dispatched, build.task.blocked, build.task.escalated
+  - build.gate.failed -> build.judge.discarded, build.fix.dispatched, build.task.blocked, build.task.escalated, build.run.escalated
   - build.judge.discarded -> build.fix.dispatched
   - build.gate.passed -> build.judge.approved, build.judge.revise_requested, build.judge.blocked, build.judge.malformed, build.spec.conflicted, build.task.merged, build.merge.conflicted, build.run.escalated
-  - build.judge.malformed -> build.judge.approved, build.judge.revise_requested, build.judge.blocked, build.judge.malformed, build.spec.conflicted, build.task.escalated
-  - build.judge.revise_requested -> build.fix.dispatched, build.task.escalated
+  - build.judge.malformed -> build.judge.approved, build.judge.revise_requested, build.judge.blocked, build.judge.malformed, build.spec.conflicted, build.task.escalated, build.run.escalated
+  - build.judge.revise_requested -> build.fix.dispatched, build.task.escalated, build.run.escalated
   - build.judge.blocked -> build.task.escalated
   - build.fix.dispatched -> build.task.completed, build.fix.completed, build.task.blocked, build.spec.conflicted
   - build.fix.completed -> build.integration_gate.passed, build.integration_gate.failed, build.run.escalated
@@ -376,7 +376,7 @@ handles:
   - build.swarm.completed -> build.integration_gate.passed, build.integration_gate.failed, build.task.skipped, build.run.escalated
   - build.integration_gate.passed -> build.final_judge.approved, build.final_judge.revise_requested, build.final_judge.malformed, build.spec.conflicted, build.pr.opened, build.run.completed, build.run.escalated
   - build.final_judge.malformed -> build.final_judge.approved, build.final_judge.revise_requested, build.final_judge.malformed, build.spec.conflicted, build.run.escalated
-  - build.final_judge.revise_requested -> build.fix.dispatched, build.run.rolled_back
+  - build.final_judge.revise_requested -> build.fix.dispatched, build.run.rolled_back, build.run.escalated
   - build.final_judge.approved -> build.delivery.merged, build.delivery.conflicted
   - build.delivery.conflicted -> build.resolver.dispatched, build.run.escalated
   - build.delivery.merged -> build.integration_gate.passed, build.integration_gate.failed, build.run.escalated
@@ -387,13 +387,16 @@ handles:
 ---
 ```
 
-The block declares 52 emitted types and 41 handles lines with 139 reaction edges. With the `human` member's 8 edges, the checker sees 147 edges over the 56 registered types.
+The block declares 52 emitted types and 41 handles lines with 177 reaction edges. With the `human` member's 8 edges, the checker sees 185 edges over the 56 registered types.
 
-Checks this block passes by construction: the only spontaneous type is `build.run.started`, and `/build` is `user-invocable`. Every type that `/build` emits is either handled by `/build`, handled by `human` (the three `.escalated` types and the two `.approval_requested` types), or terminal (`build.topology.checked`, `build.task.reverted`, `build.task.abandoned`, `build.task.skipped`, `build.run.completed`, `build.run.rolled_back`, `build.run.aborted`). Every exception has a handles line with at least one reaction. Every cycle passes through a capped type or through `human` (Section 10.4), and every `on_exhaust` type leads to a terminal type or to `human` without passing back through its capped type.
+Checks this block passes by construction: the only spontaneous type is `build.run.started`, and `/build` is `user-invocable`. Every type that `/build` emits is either handled by `/build`, handled by `human` (the three `.escalated` types and the two `.approval_requested` types; the built-in `human` member also handles the three `events.*` exceptions, which `/build` does not emit), or terminal (`build.topology.checked`, `build.task.reverted`, `build.task.abandoned`, `build.task.skipped`, `build.run.completed`, `build.run.rolled_back`, `build.run.aborted`). Every exception has a handles line with at least one reaction. Every cycle passes through a capped type or through `human` (Section 10.4), and every `on_exhaust` type leads to a terminal type or to `human` without passing back through its capped type.
 
 Several edges exist only for less common paths. Each of them is covered by a golden case in Section 11.4:
 
 - `build.run.escalated` as a reaction to `build.ledger.approved`, `build.tasks.decomposed`, `build.task.merged`, `build.fix.completed`, `build.swarm.completed`, `build.delivery.merged` and `build.integration_gate.failed` records a halt after that step: the opus tier was unavailable for the next dispatch, a gate run exited 2, or a push was rejected.
+- `build.run.escalated` as a reaction to the eight places where `/build` dispatches opus (Model Policy invariant 3) records `opus_unavailable` at the moment of dispatch: the planner re-dispatched after `build.architect.revise_requested` or `build.executive.revise_requested`; the first L or XL worker of a run (`build.swarm.started`); a promotion to opus after `build.task.blocked`, `build.judge.revise_requested` or `build.gate.failed`; the re-dispatched judge after `build.judge.malformed`; and the Phase 7 fix worker after `build.final_judge.revise_requested`.
+- `human.decision.recorded` as the parent of a verdict, gate, resolver, planning, review or `build.pr.opened` event records a step that is run again after the human answered an escalation with `retry` or a sign-off with `approve`: the next dispatch that follows the decision produces the next result, and that result is a child of the decision. The types are the per-task and integration judge verdicts, `build.gate.passed` and `build.gate.failed`, `build.integration_gate.passed` and `build.integration_gate.failed`, `build.resolver.dispatched`, `build.architect.approved` and `build.architect.revise_requested`, `build.executive.approved` and `build.executive.revise_requested`, `build.pr.opened`, the three `build.review.*` verdicts, and `build.run.escalated` (a halt on the retried step).
+- `build.ledger.approved` as the parent of a judge or integration verdict records the same re-run after a ledger amendment invalidated tasks: the judge verdicts, the three `build.final_judge.*` verdicts and the two `build.integration_gate.*` types.
 - `build.spec.conflicted` as a reaction to `build.run.started` (the quick-mode Q1 planner), `build.architect.revise_requested` and `build.executive.revise_requested` (a re-dispatched planner), `human.decision.recorded` (a planner dispatched after a human decision), and `build.integration_gate.passed` or `build.final_judge.malformed` (the integration judge) records `SPEC_CONFLICT` from the agent whose work started at that event.
 - `build.gate.failed -> build.judge.discarded -> build.fix.dispatched` records a judge dispatched in error after a failing machine gate (Error Recovery, "Machine gate fails").
 - `build.integration_gate.passed -> build.final_judge.malformed` and its self-loop record a malformed integration-judge verdict and its re-dispatches.
@@ -407,7 +410,7 @@ The checker and the validator add one member that has no `SKILL.md`:
 - Its only reaction to each of them is `human.decision.recorded`.
 - It is not user-invocable, and it has no spontaneous types.
 
-Because every escalation path ends at `human`, "exceptions are never dropped" has a concrete meaning: every exception type must be handled by a skill or by `human`, and `human` handles exactly the escalation types.
+Because every escalation path ends at `human`, "exceptions are never dropped" has a concrete meaning: every exception type must be handled by a skill or by `human`, and `human` handles exactly the types listed above: the three `.escalated` types, the two `.approval_requested` types and the three `events.*` exceptions.
 
 ### 3.5 The `events` skill's own block
 
@@ -481,7 +484,7 @@ The same text must never reach a shell. A payload that contains any agent-derive
 3. The log is append-only. An event is never edited, reordered or deleted while its log is active. A correction is a new event.
 4. A retry or a revision is a new branch. The new attempt is a child of the exception that triggered it, not a replacement of the earlier attempt. The earlier attempt's events stay where they are.
 5. A new result for the same subject carries a `revises` link to the previous result in the same family. The helper adds this link automatically (Section 5.4).
-6. When an event logically waits on several others, the parent is the structural cause and the others are `joins` links. A dependent task's `build.task.dispatched` has `build.swarm.started` as its parent and `joins` links to each dependency's `build.task.merged`. `build.swarm.completed` has `build.swarm.started` as its parent and `joins` links to each task's last event. The parent is never the last of the joined events. This keeps the tree shaped like the pipeline and keeps depth bounded by phase structure rather than by dependency chain length.
+6. When an event logically waits on several others, the parent is the structural cause and the others are `joins` links. A dependent task's `build.task.dispatched` has `build.swarm.started` as its parent and `joins` links to each dependency's `build.task.merged`. `build.swarm.completed` has `build.swarm.started` as its parent and `joins` links to each task's last event. The orchestrator names a join either with `--link joins=EVENT_ID` or, when it does not hold the id, with `--link joins-latest=TYPE@SUBJECT`, which the helper resolves under the write lock to the most recent matching event in the active trace and records as an ordinary `joins` link. The parent is never the last of the joined events. This keeps the tree shaped like the pipeline and keeps depth bounded by phase structure rather than by dependency chain length.
 7. A human decision is a child of the request it answers. `human.decision.recorded` has an `.approval_requested` or `.escalated` event as its parent, and that request may have at most one decision.
 8. `attempt` and `depth` are computed by the helper under the write lock. Callers cannot set them.
 
@@ -611,7 +614,7 @@ Readers never take the lock.
 
 `events.jsonl`, `events.lock`, `events/archive/`, `events/blobs/` and `events/cursors/` are written only by the helper, and the guard hook (Section 9.6), if it ships, protects them. `events/scratch/` is ordinary working space: the orchestrator writes payload files and verdict copies there with the Write tool, and the helper only reads them. Scratch files are not evidence. The evidence is the blob the helper copies from them at emit time, which is content-addressed and never changes.
 
-All of it is untracked build state, like the rest of `.claude/build`. When it handles a root emit, the helper checks `git check-ignore` for `events.jsonl` and `events/`. If they are not ignored, it adds `.claude/build/events.jsonl`, `.claude/build/events.lock` and `.claude/build/events/` to `$(git rev-parse --git-common-dir)/info/exclude`, the same mechanism `/build` already uses for `NUDGE.md`, and records `exclude_added: true` in the root event's payload. This keeps the sidecar out of `gate-check.sh`'s scope diff and out of commits.
+All of it is untracked build state, like the rest of `.claude/build`. When it handles a root emit, the helper checks `git check-ignore` for `events.jsonl` and `events/`. If they are not ignored, it adds `.claude/build/events.jsonl`, `.claude/build/events.lock` and `.claude/build/events/` to `$(git rev-parse --git-common-dir)/info/exclude`, the same mechanism `/build` already uses for `NUDGE.md`, and records `exclude_added: true` in the root event's payload. `gate-check.sh` already ignores `.claude/**` in its scope diff (`gate-check.sh`, line 104), so the exclusion is not needed for the gate. It keeps the sidecar out of `git status` and out of commits made with `git add -A`.
 
 ### 7.2 Lifetimes
 
@@ -623,7 +626,7 @@ All of it is untracked build state, like the rest of `.claude/build`. When it ha
 
 ### 7.3 Prune policy
 
-`events.py prune [--keep-runs N] [--dry-run]` keeps the newest N archives by file modification time, with N defaulting to 20, and deletes the rest. It then deletes every blob not referenced by the active log or by a retained archive. `/build` runs `prune` with defaults right after the root emit, so retention stays bounded without a scheduler. `prune` never deletes the active log and takes the write lock while it runs.
+`events.py prune [--keep-runs N] [--dry-run]` keeps the newest N archives by file modification time, with N defaulting to 20, and deletes the rest. It then deletes every blob not referenced by the active log or by a retained archive, and every file in `events/scratch/` whose modification time is earlier than the `ts` of the active log's root event. Scratch files belong to the run that wrote them, and without this rule a payload file or verdict copy from an earlier run, which can contain agent output, would stay on disk until the directory is removed by hand. A root emit does not touch scratch, because the orchestrator may have written the root's own payload file before the emit. `/build` runs `prune` with defaults right after the root emit, so retention stays bounded without a scheduler and the previous run's scratch files are removed at the start of the next run. `prune` never deletes the active log and takes the write lock while it runs.
 
 ### 7.4 Attachments and gate results per artifact
 
@@ -678,7 +681,7 @@ python3 skills/events/scripts/events.py check \
 | `EV102` | error | A member emits a type outside its own namespace. |
 | `EV103` | error | A reaction type is not in the same member's `emits` list. |
 | `EV104` | error | A member that is not user-invocable has a spontaneous type. |
-| `EV105` | error | Registry inconsistency: an exception marked terminal, a final segment that disagrees with the class, a cap with `max` below 1, an unregistered `on_exhaust` type, members of one `group` with different `per` or `max`, or a name that breaks the naming pattern. |
+| `EV105` | error | Registry inconsistency: an exception marked terminal, a final segment that disagrees with the class, a cap with `max` below 1, an unregistered `on_exhaust` type, members of one `group` with different `per` or `max`, a `per: chain` cap combined with a `group`, or a name that breaks the naming pattern. |
 | `EV106` | error | A member handles the same type on two lines. |
 | `EV107` | warning | A registered, non-deprecated type that no member emits. |
 | `EV201` | error | Missing handler for an exception: an emitted exception type that no member handles with at least one reaction. A sink line (no `->`) does not count, because a handler that can emit nothing cannot route the exception anywhere. The built-in `human` member always has a reaction. |
@@ -703,16 +706,22 @@ The checker assumes that the subject stays the same around a loop that a per-sub
 
 ### 8.5 Output format
 
-Text format. One finding per line, sorted by severity, then code, then subject. Cycles are printed as arrows. The example below comes from a deliberately broken configuration, not from the declarations in Section 3.3, which produce no findings.
+Text format. One finding per line, sorted by severity, then code, then subject. Cycles are printed as arrows. The example below comes from a deliberately broken copy of the declarations in Section 3.3, not from the declarations themselves, which produce no findings. The copy differs from Section 3.3 in three places:
+
+- The line `build.merge.conflicted -> build.resolver.dispatched, build.task.escalated` is replaced by the sink line `build.merge.conflicted`, so the exception has no handler with a reaction (`EV201`). This removes 2 edges.
+- `build.task.dispatched` is added as a reaction to `build.task.completed`, which closes the loop `build.task.dispatched -> build.task.completed -> build.task.dispatched`. Neither type is capped (`EV302`). This adds 1 edge.
+- `build.topology.checked` is removed from `emits` and from the reactions of `build.run.started`, so a registered type is emitted by no member (`EV107`). This removes 1 edge and one emitted type.
 
 ```
 error   EV201 build.merge.conflicted: exception type has no handler; emitted by build [skills/build/SKILL.md]
-error   EV302 build.gate.failed -> build.fix.dispatched -> build.task.completed -> build.gate.failed: cycle passes through no capped type
-warning EV204 build.review.passed: handled by deploy but emitted by no member [skills/deploy/SKILL.md]
-events check: FAIL (2 errors, 1 warning; 3 members, 56 types, 147 edges)
+error   EV302 build.task.dispatched -> build.task.completed -> build.task.dispatched: cycle passes through no capped type
+warning EV107 build.topology.checked: registered type that no member emits
+events check: FAIL (2 errors, 1 warning; 3 members, 56 types, 183 edges)
 ```
 
-The final line is always present and is `events check: PASS (...)` or `events check: FAIL (...)`. On the declarations in Sections 3.3 and 3.5 it reads `events check: PASS (0 errors, 0 warnings; 3 members, 56 types, 147 edges)`.
+The three members are `build`, `events` and the built-in `human`. The edge count is the 185 of the unmodified declarations, minus 2 and 1 for the first and third edits, plus 1 for the second.
+
+The final line is always present and is `events check: PASS (...)` or `events check: FAIL (...)`. On the declarations in Sections 3.3 and 3.5 it reads `events check: PASS (0 errors, 0 warnings; 3 members, 56 types, 185 edges)`.
 
 JSON format, printed as a single object:
 
@@ -721,13 +730,15 @@ JSON format, printed as a single object:
   "version": 1,
   "verdict": "FAIL",
   "members": [
-    {"name": "build", "file": "skills/build/SKILL.md", "user_invocable": true, "emits": 52, "handles": 41},
+    {"name": "build", "file": "skills/build/SKILL.md", "user_invocable": true, "emits": 51, "handles": 41},
     {"name": "events", "file": "skills/events/SKILL.md", "user_invocable": true, "emits": 3, "handles": 0},
     {"name": "human", "file": null, "user_invocable": false, "emits": 1, "handles": 8}
   ],
-  "counts": {"types": 56, "edges": 147, "roots": 4},
+  "counts": {"types": 56, "edges": 183, "roots": 4},
   "findings": [
-    {"code": "EV201", "severity": "error", "subject": "build.merge.conflicted", "member": "build", "file": "skills/build/SKILL.md", "line": null, "message": "exception type has no handler", "cycle": null}
+    {"code": "EV201", "severity": "error", "subject": "build.merge.conflicted", "member": "build", "file": "skills/build/SKILL.md", "line": null, "message": "exception type has no handler", "cycle": null},
+    {"code": "EV302", "severity": "error", "subject": "build.task.dispatched", "member": null, "file": null, "line": null, "message": "cycle passes through no capped type", "cycle": ["build.task.dispatched", "build.task.completed", "build.task.dispatched"]},
+    {"code": "EV107", "severity": "warning", "subject": "build.topology.checked", "member": null, "file": null, "line": null, "message": "registered type that no member emits", "cycle": null}
   ],
   "summary": {"errors": 2, "warnings": 1}
 }
@@ -799,14 +810,16 @@ python3 /ABS/skills/events/scripts/events.py emit TYPE --subject SUBJECT \
     [--actor ACTOR]                  # default: orchestrator
     [--payload JSON | --payload-file PATH] \
     [--attach NAME=PATH]... \
-    [--link joins=EVENT_ID]... [--link revises=EVENT_ID]... \
+    [--link joins=EVENT_ID]... [--link joins-latest=TYPE@SUBJECT]... \
+    [--link revises=EVENT_ID]... \
     [--state DIR] [--supersede]
 ```
 
 - `--trace` is required on every emit except the root. It must equal the active log's `trace_id`, or the helper exits with code 2 and writes nothing. This binds each emit to the run that made it: an emit from an earlier run, or one issued after a second root replaced the log, cannot attach itself to the wrong trace through `--parent-latest`. The root's stdout line carries the new `trace_id`, and the caller keeps it for the rest of the run.
 - `--parent-latest TYPE@SUBJECT` resolves, under the lock, to the most recent event of that type (and subject, if given) in the active trace. It exists so that an orchestrator that is a language model does not have to carry event ids across a long pipeline. An explicit `--parent` is preferred whenever the id is at hand. If nothing matches, the emit is rejected with `EV505`.
-- `--payload-file PATH` reads the payload from a JSON file. It is the required form for any payload that contains a string the caller did not generate itself (Section 4.3 and Section 11.1).
-- `--payload JSON` is accepted only when every string value in it, at any depth, matches `^[A-Za-z0-9._:/@+-]{0,128}$`. Anything else, including spaces and quotes, is refused with exit code 2. The shell has already parsed the command by the time the helper sees it, so this check cannot undo an injection. Its purpose is to make the unsafe habit of inlining free text fail loudly in tests and evals.
+- `--link joins-latest=TYPE@SUBJECT` resolves, under the lock, to the most recent event of that type (and subject, if given) in the active trace and adds a `joins` link to it, the same way `--parent-latest` resolves a parent. If nothing matches, the emit is rejected with `EV505`.
+- `--payload-file PATH` reads the payload from a JSON file. It is the required form for any payload that contains a string the caller did not generate itself (Section 4.3 and Section 11.1). A file that is missing, unreadable, not valid JSON, or not a JSON object is a usage error: the helper exits with code 2 and writes nothing, not even an `events.emit.rejected` event, because the payload cannot be trusted enough to build a rejection from it.
+- `--payload JSON` is accepted only when every string value in it and every object key in it, at any depth, matches `^[A-Za-z0-9._:/@+-]{0,128}$`. Anything else, including spaces and quotes, is refused with exit code 2. The shell has already parsed the command by the time the helper sees it, so this check cannot undo an injection. Its purpose is to make the unsafe habit of inlining free text fail loudly in tests and evals.
 - There is no `--payload -` form. A heredoc on the command line ends early at any line equal to its delimiter, and agent-derived text can contain such a line.
 
 stdout is one JSON line:
@@ -821,7 +834,7 @@ stdout is one JSON line:
 | --- | --- |
 | 0 | The event was appended and passed every check. |
 | 1 | The event was appended, but a limit failed. `events.limit.exceeded` was appended as its child. |
-| 2 | Usage or configuration error. Nothing was written. This covers bad flags, events not enabled in `config.json`, a relative state path, an unsupported platform, an attempt to emit an `events.*` type, a missing or mismatched `--trace`, an inline `--payload` with an unsafe string, and a `--root` refused by the supersede guard (Section 7.2). |
+| 2 | Usage or configuration error. Nothing was written. This covers bad flags, events not enabled in `config.json`, a relative state path, an unsupported platform, an attempt to emit an `events.*` type, a missing or mismatched `--trace`, an inline `--payload` with an unsafe string or key, a `--payload-file` that is missing, unreadable or not a JSON object, and a `--root` refused by the supersede guard (Section 7.2). |
 | 3 | The event was rejected. For a non-root emit, `events.emit.rejected` was appended in its place. For a root emit, nothing was written (Section 9.3). |
 | 4 | The write lock was not acquired within 10 seconds. Nothing was written. A caller may retry once. |
 | 5 | I/O error while appending. The log may end in a torn line, which the next writer repairs (Section 6.2, step 6). |
@@ -843,7 +856,7 @@ Protected paths. The hook protects exactly the files the helper owns: `.claude/b
 - Script: `hooks/scripts/events-append-guard.sh`, bash 3.2 compatible, sourcing `hooks/scripts/lib.sh` like the existing hooks.
 - Registration in `hooks/hooks.json`: event `PreToolUse`, matcher `Write|Edit|MultiEdit|NotebookEdit|Bash`, timeout 5 seconds, and no `onFailure` key, so a crashed guard fails open and never wedges a session.
 - Disable name: `events-append-guard`, honoured through `AGENTIC_TOOLS_HOOKS_DISABLE` like the other hooks.
-- Fast path: if the raw hook input contains none of `events.jsonl`, `events.lock`, `events/archive`, `events/blobs` and `events/cursors`, exit 0 immediately. Sessions that never touch the sidecar pay one `bash` start and one string match per tool call.
+- Fast path: if the raw hook input, converted to lowercase first, contains none of `events.jsonl`, `events.lock`, `events/archive`, `events/blobs` and `events/cursors`, exit 0 immediately. Sessions that never touch the sidecar pay one `bash` start and one string match per tool call.
 - Field extraction. The fields are nested under `tool_input`, so the hook does not use `lib.sh`'s `json_get`, whose jq branch reads only top-level keys. With jq it reads `.tool_input.file_path`, `.tool_input.notebook_path`, `.tool_input.command` and `.cwd`. Without jq it extracts the first unescaped occurrence of each key with the same pattern `json_get`'s fallback uses. If the fast path matched but the needed field cannot be extracted, the hook denies, because a parse failure must not become a bypass.
 - Path normalisation for `Write`, `Edit` and `MultiEdit` (`file_path`) and for `NotebookEdit` (`notebook_path`): a relative path is joined to the hook input's `cwd`; `.` and `..` segments and repeated slashes are collapsed lexically; if the parent directory exists, it is resolved with `cd -P` and `pwd -P` so a symlinked directory cannot hide the target; and the comparison is case-insensitive, because the default macOS filesystem is. The tool call is denied when the normalised path is a protected path.
 - `Bash`: the command is split into segments at `;`, `&&`, `||`, `|`, `&`, newlines, and the bodies of `$(...)` and backquotes, and each segment is judged on its own. A segment is denied when it combines a protected path with a writing construct: a `>`, `>>` or `>|` redirection onto it, or `rm`, `mv`, `cp`, `ln`, `touch`, `truncate`, `dd`, `tee`, `install`, `chmod`, `sed -i` or `perl -i` with it as an argument. A token counts as a protected path when it contains `.claude/build/` followed by a protected name, or when it is a bare protected name (`events.jsonl`, `events/archive/...`) and an earlier segment changed directory into a path ending in `.claude/build`, or the hook input's `cwd` ends in `.claude/build`. Reads (`cat`, `tail`, `grep`, `jq`, `wc`) are allowed. A segment whose command is `python3` or `python` with a script path ending in `skills/events/scripts/events.py` is allowed, and that allowance covers only that segment, so `python3 .../events.py read; rm .claude/build/events.jsonl` is still denied.
@@ -989,10 +1002,10 @@ Mode: F is full pipeline, Q is `--quickly`, FQ is both. Optional payload keys ar
 | 3 | `build.ledger.approval_requested` | fact, to `human` | F | Ledger v1 presented for sign-off, a re-draft after the human asked for corrections, or an amendment after a spec conflict. | 1, 49, or 11 | `ledger` | `ledger_version`, `requirements`, `binding`, `guidance`, `integration_scoped`, `ledger` (blob of `ledger.md`) | |
 | 4 | `build.ledger.approved` | fact | F | The human approved a ledger version. | 49 | `ledger` | `ledger_version`, `invalidates` (task ids) | |
 | 5 | `build.plan.drafted` | fact | F | The Phase 1 planner returned a plan. | 4, 7, 9, or 49 | `plan` | `steps`, `requirements_covered`, `unmapped_requirements`, `plan?` | |
-| 6 | `build.architect.approved` | fact | F | `ARCHITECT_VERDICT` is `APPROVED`. | 5 | `plan` | `criteria_passed`, `advisory_notes`, `verdict?` | |
-| 7 | `build.architect.revise_requested` | exception | F | `ARCHITECT_VERDICT` is `REVISE`. | 5 | `plan` | `failed_criteria`, `unmapped_requirements`, `blocking_issues`, `verdict?` | 3 per trace, then 10 |
-| 8 | `build.executive.approved` | fact | F | `EXECUTIVE_VERDICT` is `APPROVED`. | 6 | `plan` | `criteria_passed`, `verdict?` | |
-| 9 | `build.executive.revise_requested` | exception | F | `EXECUTIVE_VERDICT` is `REVISE` and the issues are plan problems. | 6 | `plan` | `failed_criteria`, `blocking_issues`, `verdict?` | 3 per trace, then 10 |
+| 6 | `build.architect.approved` | fact | F | `ARCHITECT_VERDICT` is `APPROVED`. | 5 or 49 | `plan` | `criteria_passed`, `advisory_notes`, `verdict?` | |
+| 7 | `build.architect.revise_requested` | exception | F | `ARCHITECT_VERDICT` is `REVISE`. | 5 or 49 | `plan` | `failed_criteria`, `unmapped_requirements`, `blocking_issues`, `verdict?` | 3 per trace, then 10 |
+| 8 | `build.executive.approved` | fact | F | `EXECUTIVE_VERDICT` is `APPROVED`. | 6 or 49 | `plan` | `criteria_passed`, `verdict?` | |
+| 9 | `build.executive.revise_requested` | exception | F | `EXECUTIVE_VERDICT` is `REVISE` and the issues are plan problems. | 6 or 49 | `plan` | `failed_criteria`, `blocking_issues`, `verdict?` | 3 per trace, then 10 |
 | 10 | `build.phase.escalated` | exception, to `human` | F | The third architect or executive failure. | 7 or 9 | `plan` | `phase` (`architect` or `executive`), `attempts`, `failed_criteria_history` | |
 | 11 | `build.spec.conflicted` | exception | FQ | Any agent's output starts with `SPEC_CONFLICT`, or the executive's blocking issues are spec problems. | The event that started the raising agent's work: 1 (quick-mode Q1 planner), 4, 7, 9 or 49 (planner), 5 (architect), 6 (executive), 16 or 26 (worker), 20 or 25 (judge), 33 or 52 (integration judge) | `plan`, `task:tNN` or `assembly` | `requirement_id`, `raised_by`, `task_id?`, `explanation` | |
 | 12 | `build.tasks.decomposed` | fact | FQ | Phase 4 manifests written, the Q1 planner's manifests written, or re-decomposition. | 8 (F), 1 (Q), 19, or 49 | `tasks` | `tasks` (array of `{task_id, complexity, model, depends_on}`), `shared_files` | |
@@ -1003,39 +1016,39 @@ Mode: F is full pipeline, Q is `--quickly`, FQ is both. Optional payload keys ar
 | 17 | `build.task.completed` | fact | FQ | The worker's final message starts with `TASK_COMPLETE` (F) or `DONE` (Q). | 16 or 26 | `task:tNN` | `head_sha`, `commits` | |
 | 18 | `build.task.blocked` | exception | FQ | The worker reports `BLOCKED` or ends without a status line, or in quick mode the orchestrator's gate re-run fails. | 16, 26, or 21 (Q) | `task:tNN` | `reason_kind` (`turn_budget`, `stuck`, `scope`, `nudge_conflict`, `no_status`, `gate`), `reason` | 2 per subject, then 19 or 37 |
 | 19 | `build.task.superseded` | fact | F | The second `BLOCKED` sends the task back to Phase 4. | 18 | `task:tNN` | `task_id`, `reason` | 3 per trace, then 46 |
-| 20 | `build.gate.passed` | fact | FQ | The orchestrator's `gate-check.sh tNN` exits 0. | 17 | `task:tNN` | `task_id`, `exit_code`, `diff_base?`, `known_failing_at_baseline`, `report` | |
-| 21 | `build.gate.failed` | exception | FQ | The orchestrator's `gate-check.sh tNN` exits 1. | 17 | `task:tNN` | `task_id`, `exit_code`, `fail_reasons`, `scope_violations`, `tamper_findings`, `report` | 5 per subject, then 28 or 18 |
-| 22 | `build.judge.approved` | fact | F | `JUDGE_VERDICT` is `APPROVED`. | 20 or 25 | `task:tNN` | `cycle`, `judge_model`, `worker_model`, `met`, `deferred`, `verdict?` | |
-| 23 | `build.judge.revise_requested` | exception | F | `JUDGE_VERDICT` is `REVISE`. | 20 or 25 | `task:tNN` | `task_id`, `cycle`, `not_met`, `blocking_issues`, `verdict?` | 5 per subject, then 28 |
-| 24 | `build.judge.blocked` | exception | F | `JUDGE_VERDICT` is `BLOCKED` without a `SPEC_CONFLICT` line. | 20 or 25 | `task:tNN` | `cycle`, `reason` | |
-| 25 | `build.judge.malformed` | exception | F | The verdict is malformed or evidence-free. | 20 or 25 | `task:tNN` | `cycle`, `problem` | 3 per chain, then 28 |
+| 20 | `build.gate.passed` | fact | FQ | The orchestrator's `gate-check.sh tNN` exits 0. | 17 or 49 | `task:tNN` | `task_id`, `exit_code`, `diff_base?`, `known_failing_at_baseline`, `report` | |
+| 21 | `build.gate.failed` | exception | FQ | The orchestrator's `gate-check.sh tNN` exits 1. | 17 or 49 | `task:tNN` | `task_id`, `exit_code`, `fail_reasons`, `scope_violations`, `tamper_findings`, `report` | 5 per subject, then 28 or 18 |
+| 22 | `build.judge.approved` | fact | F | `JUDGE_VERDICT` is `APPROVED`. | 4, 20, 25, or 49 | `task:tNN` | `cycle`, `judge_model`, `worker_model`, `met`, `deferred`, `verdict?` | |
+| 23 | `build.judge.revise_requested` | exception | F | `JUDGE_VERDICT` is `REVISE`. | 4, 20, 25, or 49 | `task:tNN` | `task_id`, `cycle`, `not_met`, `blocking_issues`, `verdict?` | 5 per subject, then 28 |
+| 24 | `build.judge.blocked` | exception | F | `JUDGE_VERDICT` is `BLOCKED` without a `SPEC_CONFLICT` line. | 4, 20, 25, or 49 | `task:tNN` | `cycle`, `reason` | |
+| 25 | `build.judge.malformed` | exception | F | The verdict is malformed or evidence-free. | 4, 20, 25, or 49 | `task:tNN` | `cycle`, `problem` | 3 per chain, then 28 |
 | 26 | `build.fix.dispatched` | fact | FQ | A fix worker is dispatched: after `REVISE`, after a machine-gate failure, for an integration regression, for a Phase 7 scoped fix, or for the Q5 fix round. | 23, 21, 51, 34, 40, 44, or 49 | `task:tNN`, `assembly`, or `pr:N` | `cause` (`judge`, `machine_gate`, `integration_regression`, `final_verify`, `review`), `model`, `promoted`, `cycle` | |
-| 27 | `build.fix.completed` | fact | FQ | A fix subagent working on the assembly branch or the PR branch returned. | 26 | `assembly` or `pr:N` | `head_sha`, `pushed` | |
+| 27 | `build.fix.completed` | fact | FQ | A fix subagent working on the assembly branch or the PR branch returned, or a per-merge regression fix on a task's merge returned. | 26 | `assembly`, `pr:N` or `task:tNN` | `head_sha`, `pushed` | |
 | 28 | `build.task.escalated` | exception, to `human` | FQ | A task-level cap is reached, the judge returned `BLOCKED`, or a resolver failed for the last time. | 21, 23, 24, 25, 30, 32, or 18 | `task:tNN` | `task_id`, `reason_kind` (`judge_cycles`, `gate_failures`, `judge_malformed`, `judge_blocked`, `resolver_failed`, `blocked`), `history?` | |
 | 29 | `build.task.merged` | fact | FQ | The task branch merged into the assembly branch. | 22 (F), 20 (Q), or 31 | `task:tNN` | `task_id`, `merge_sha`, `merged`, `total` | |
 | 30 | `build.merge.conflicted` | exception | FQ | `git merge` into the assembly branch conflicted. | 22 (F) or 20 (Q) | `task:tNN` | `task_id`, `files` | |
-| 31 | `build.resolver.dispatched` | fact | FQ | A conflict resolver is dispatched. | 30, 32, or 53 | `task:tNN` | `model` | |
-| 32 | `build.resolver.failed` | exception | FQ | The resolver could not resolve the conflict. | 31 | `task:tNN` | `model` | 2 per subject, then 28 or 46 |
-| 33 | `build.integration_gate.passed` | fact | FQ | `gate-check.sh --integration` exits 0 after a merge, in Phase 7 or Q3, after a fix, or on the target after delivery. | 29, 38, 27, or 41 | `task:tNN`, `assembly`, or `target` | `after` (`merge`, `verify`, `fix`, `deliver`), `report` | |
-| 34 | `build.integration_gate.failed` | exception | FQ | `gate-check.sh --integration` exits 1 in any of those places. | 29, 38, 27, or 41 | `task:tNN`, `assembly`, or `target` | `after`, `failing_checks`, `regressions`, `report` | group `verify`, 4 per subject, then 35 or 48 |
+| 31 | `build.resolver.dispatched` | fact | FQ | A conflict resolver is dispatched. | 30, 32, 53, or 49 | `task:tNN` or `target` | `model` | |
+| 32 | `build.resolver.failed` | exception | FQ | The resolver could not resolve the conflict. | 31 | `task:tNN` or `target` | `model` | 2 per subject, then 28 or 46 |
+| 33 | `build.integration_gate.passed` | fact | FQ | `gate-check.sh --integration` exits 0 after a merge, in Phase 7 or Q3, after a fix, or on the target after delivery. | 29, 38, 27, 41, 4, or 49 | `task:tNN`, `assembly`, or `target` | `after` (`merge`, `verify`, `fix`, `deliver`), `report` | |
+| 34 | `build.integration_gate.failed` | exception | FQ | `gate-check.sh --integration` exits 1 in any of those places. | 29, 38, 27, 41, 4, or 49 | `task:tNN`, `assembly`, or `target` | `after`, `failing_checks`, `regressions`, `report` | group `verify`, 4 per subject, then 35 or 48 |
 | 35 | `build.task.reverted` | fact, terminal | F | The task's merge was reverted on the assembly branch. | 34 | `task:tNN` | `task_id`, `revert_sha` | |
 | 36 | `build.task.skipped` | fact, terminal | FQ | A dependent was never dispatched because a dependency was not merged. Emitted at swarm completion, once per skipped task. | 38 | `task:tNN` | `task_id`, `blocked_by` | |
 | 37 | `build.task.abandoned` | fact, terminal | FQ | Quick mode's second `BLOCKED`, or the human chose to drop the task. | 18 or 49 | `task:tNN` | `task_id`, `reason_kind`, `worktree` | |
 | 38 | `build.swarm.completed` | fact | FQ | No worker is in flight and nothing more can be dispatched. | 15, with `joins` to each task's last event | `assembly` | `merged`, `unmerged`, `skipped` | |
-| 39 | `build.final_judge.approved` | fact | F | The integration judge approved and `final-verdict.json` exists. | 33 (`after: verify` or `fix`) or 52 | `assembly` | `met`, `total`, `verdict` (blob of `final-verdict.json`) | |
-| 40 | `build.final_judge.revise_requested` | exception | F | The integration judge did not approve. | 33 or 52 | `assembly` | `not_met`, `verdict?` | group `verify`, 4 per subject, then 48 |
+| 39 | `build.final_judge.approved` | fact | F | The integration judge approved and `final-verdict.json` exists. | 33 (`after: verify` or `fix`), 52, 4, or 49 | `assembly` | `met`, `total`, `verdict` (blob of `final-verdict.json`) | |
+| 40 | `build.final_judge.revise_requested` | exception | F | The integration judge did not approve. | 33, 52, 4, or 49 | `assembly` | `not_met`, `verdict?` | group `verify`, 4 per subject, then 48 |
 | 41 | `build.delivery.merged` | fact | F | The assembly branch merged into the target branch. | 39, or 31 after a delivery conflict | `target` | `target_branch`, `merge_sha` | 1 per trace, then 33, 34 or 46 |
-| 42 | `build.pr.opened` | fact | Q | Q3 pushed the branch and opened the PR. | 33 or 34 (`after: verify`) | `pr:N` | `number`, `url`, `known_issues` | |
-| 43 | `build.review.passed` | fact | Q | `PR_VERDICT` is `PASS`. | 42 or 45 | `pr:N` | `met`, `total` | |
-| 44 | `build.review.revise_requested` | exception | Q | `PR_VERDICT` is `BLOCKERS(n)`. | 42 or 45 | `pr:N` | `blockers`, `not_met` | 1 per subject, then 26 |
-| 45 | `build.review.malformed` | exception | Q | The review is malformed or lacks evidence. | 42 or 45 | `pr:N` | `problem` | 2 per subject, then 46 |
-| 46 | `build.run.escalated` | exception, to `human` | FQ | Opus unavailable, `gh` unauthenticated or push rejected, a gate configuration error (`gate-check.sh` exit 2) after any gate run, the re-decomposition cap, a quick-mode spec conflict, the review cap, the integration-judge malformed cap, or a delivery conflict the resolver could not fix. | 1, 4, 5, 6, 11, 12, 17, 19, 20, 27, 29, 32, 33, 34, 38, 41, 42, 45, 52, or 53 | `run` | `reason_kind` (`opus_unavailable`, `push_rejected`, `redecompose_limit`, `gate_config`, `spec_conflict`, `review_malformed`, `final_judge_malformed`, `delivery_conflict`), `detail` | |
+| 42 | `build.pr.opened` | fact | Q | Q3 pushed the branch and opened the PR. | 33 or 34 (`after: verify`), or 49 | `pr:N` | `number`, `url`, `known_issues` | |
+| 43 | `build.review.passed` | fact | Q | `PR_VERDICT` is `PASS`. | 42, 45, or 49 | `pr:N` | `met`, `total` | |
+| 44 | `build.review.revise_requested` | exception | Q | `PR_VERDICT` is `BLOCKERS(n)`. | 42, 45, or 49 | `pr:N` | `blockers`, `not_met` | 1 per subject, then 26 |
+| 45 | `build.review.malformed` | exception | Q | The review is malformed or lacks evidence. | 42, 45, or 49 | `pr:N` | `problem` | 2 per subject, then 46 |
+| 46 | `build.run.escalated` | exception, to `human` | FQ | Opus unavailable at any of the eight opus dispatch points (planner re-dispatch after an architect or executive `REVISE`, the first L or XL worker, a promotion after `build.task.blocked`, `build.judge.revise_requested` or `build.gate.failed`, a judge re-dispatch after `build.judge.malformed`, the Phase 7 fix after `build.final_judge.revise_requested`) or at a later dispatch, `gh` unauthenticated or push rejected, a gate configuration error (`gate-check.sh` exit 2) after any gate run, the re-decomposition cap, a quick-mode spec conflict, the review cap, the integration-judge malformed cap, or a delivery conflict the resolver could not fix. | 1, 4, 5, 6, 7, 9, 11, 12, 15, 17, 18, 19, 20, 21, 23, 25, 27, 29, 32, 33, 34, 38, 40, 41, 42, 45, 49, 52, or 53 | `run` | `reason_kind` (`opus_unavailable`, `push_rejected`, `redecompose_limit`, `gate_config`, `spec_conflict`, `review_malformed`, `final_judge_malformed`, `delivery_conflict`), `detail` | |
 | 47 | `build.run.completed` | fact, terminal | FQ | Full mode: the post-delivery integration gate passed. Quick mode: the final report after Q4 `PASS` or after Q5. | 33 (`after: deliver` or `fix`), 34 (`after: fix`), or 43 | `run` | `outcome` (`delivered` or `pr_open`), `pr?`, `remaining_blockers` | |
 | 48 | `build.run.rolled_back` | fact, terminal | F | A rollback ran: assembly branch dropped, target reset, or merge reverted. | 34, 40, or 49 | `run` | `method` (`drop_assembly`, `reset`, `revert`), `rollback_point`, `regressed` | |
 | 49 | `human.decision.recorded` | fact | FQ | The human answered a sign-off or an escalation. Emitted by the orchestrator with `--actor human`. | 3, 10, 14, 28, 46, or an `events.*` exception | same as its parent | `decision`, `by?`, `note?` | one per parent |
 | 50 | `build.run.aborted` | fact, terminal | FQ | The human said no at a sign-off or after an escalation. | 49 | `run` | `reason` | |
 | 51 | `build.judge.discarded` | fact | F | A per-task judge was dispatched in error after a failing machine gate and returned `REVISE` with a single `machine gate ...` blocking issue (Error Recovery, "Machine gate fails"). The verdict is recorded and is not counted against the judge cap. | 21 | `task:tNN` | `task_id`, `blocking_issues`, `verdict?` | |
-| 52 | `build.final_judge.malformed` | exception | F | The Phase 7 integration judge's verdict is malformed or evidence-free. | 33 or 52 | `assembly` | `problem` | 3 per chain, then 46 |
+| 52 | `build.final_judge.malformed` | exception | F | The Phase 7 integration judge's verdict is malformed or evidence-free. | 33, 52, 4, or 49 | `assembly` | `problem` | 3 per chain, then 46 |
 | 53 | `build.delivery.conflicted` | exception | F | Merging the assembly branch into the target branch conflicted (Phase 7 Deliver). | 39 | `target` | `target_branch`, `files` | 1 per trace, then 31 or 46 |
 
 Rows 1 to 48 and rows 50 to 53 are the 52 types `/build` declares in `emits`. Row 49 is the built-in human type, listed here because `/build` emits it on the human's behalf. With the three `events.*` types from Section 2.4, the registry holds 56 types.
@@ -1097,7 +1110,7 @@ The after-merge integration gate is emitted in full mode only, because quick mod
 
 ### 11.4 Golden cases for the less common paths
 
-Task t99 builds one small golden log per case below, in addition to the two happy-path logs. Each must pass `validate-log` with exit code 0, except where the case expects a limit finding. Each case names the edges of Section 3.3 it exercises.
+Task t99 builds one small golden log per case below, in addition to the two happy-path logs. Each must pass `validate-log` with exit code 0, except where the case expects a limit finding. Each case names the edges of Section 3.3 it exercises. Cases G11 to G13 cover the edges added for the opus-unavailable halts, the retries after a human decision, and the verdicts after a ledger approval.
 
 | Case | Path | Expected result |
 | --- | --- | --- |
@@ -1111,6 +1124,9 @@ Task t99 builds one small golden log per case below, in addition to the two happ
 | G8 Human retry | `build.task.escalated` after the fifth `REVISE`, then `human.decision.recorded` (`retry`), then a further fix cycle with one more `REVISE`. | Valid: the new `REVISE` counts 1 in the new budget. |
 | G9 Subject drift | A loop in which a `build.gate.failed` on `task:t03` leads, without a human decision, to a `build.gate.failed` on `task:t04`. | `EV607`. |
 | G10 Root rejected | A root emit with an invalid payload while a previous run's log is active. | Exit code 3, nothing written, the previous log still active. |
+| G11 Opus unavailable at a dispatch point | One log per opus dispatch point, each with `build.run.escalated` (`reason_kind: opus_unavailable`) as a child of the dispatching event: `build.architect.revise_requested`, `build.executive.revise_requested`, `build.swarm.started` (first L or XL worker), `build.task.blocked` (promotion), `build.judge.revise_requested` (promotion), `build.gate.failed` (promotion), `build.judge.malformed` (re-dispatch), and `build.final_judge.revise_requested` (Phase 7 fix). Each ends with `human.decision.recorded` (`abort`) and `build.run.aborted`. | Valid. Eight logs, one per edge. |
+| G12 Retry after a human decision | One log per child type of `human.decision.recorded` that is a verdict or gate result: after `build.task.escalated` and a `retry` decision, the next `build.gate.passed`, `build.gate.failed`, `build.judge.approved`, `build.judge.revise_requested`, `build.judge.blocked` and `build.judge.malformed` are children of the decision. The same for `build.integration_gate.passed` and `build.integration_gate.failed`, `build.final_judge.approved`, `build.final_judge.revise_requested` and `build.final_judge.malformed` after a `build.run.escalated` decision, `build.resolver.dispatched` after a resolver escalation, `build.architect.*` and `build.executive.*` verdicts after a `build.phase.escalated` decision, `build.pr.opened` and the three `build.review.*` verdicts in quick mode, and `build.run.escalated` itself when the retried step halts again. | Valid, and each counter of a capped type starts again at 1 after the `retry` decision (Section 10.2). |
+| G13 Verdict after a ledger amendment | `build.ledger.approved` with a per-task judge verdict, a `build.final_judge.*` verdict or a `build.integration_gate.*` result as its child, one log for each of the nine types, after an amendment invalidated tasks. | Valid. |
 
 ## 12. Implementation task breakdown
 
@@ -1131,14 +1147,14 @@ Task t99 builds one small golden log per case below, in addition to the two happ
 | t04 Store | `evlib/store.py`, `skills/events/tests/test_store.py` | none | L, opus | State resolution from the main checkout and from linked worktrees, lock with timeout, append with torn-tail repair, tolerant reader, archive, blobs, cursors, prune. A stress test runs 8 processes from 2 worktrees, each appending 200 events, and asserts 1,600 parseable lines with contiguous, unique `seq` values. |
 | t05 Topology | `evlib/frontmatter.py`, `evlib/topology.py`, `skills/events/tests/test_topology.py`, `skills/events/tests/fixtures/topology/` | t01 | M, sonnet at high effort | Strict frontmatter parser with file and line errors. Graph, roots, reachability, iterative Tarjan, every `EV1xx`, `EV2xx` and `EV3xx` finding, and both output formats. One fixture tree per finding code, each producing exactly that finding. |
 | t06 Runtime validation | `evlib/validate.py`, `skills/events/tests/test_validate.py`, `skills/events/tests/fixtures/logs/` | t01, t03, t04, t05 | L, opus | Index from a log, `EV5xx` and `EV6xx` checks including the per-chain counter, the `retry` budgets of Section 10.2 and the stable-subject check `EV607`, outcome classification, the end-of-run `EV701` scan with the `events.*` exemption, and `validate-log` replay including `EV509` to `EV511`. One fixture log per code. |
-| t07 CLI | `skills/events/scripts/events.py`, `skills/events/tests/test_cli.py`, `skills/events/tests/test_e2e_concurrency.py`, `skills/events/tests/run-tests.sh` | t02, t05, t13 | M, sonnet | Subcommands `emit`, `read`, `history`, `poll`, `check`, `validate-log`, `archive`, `prune`, with the flags, stdout formats and exit codes in Sections 6.4, 8 and 9.4. `emit` only parses arguments and calls `evlib.emit.emit`. The runner executes all `test_*.py` files and a CLI smoke test. `test_e2e_concurrency.py` builds a throwaway repository with two linked worktrees, writes a root with the CLI, then runs 4 `events.py emit` processes from each worktree (8 in all), each appending 100 events through the real CLI with `--trace` and `--parent-latest`, against a fixture registry and fixture skills whose limits cannot fire. It asserts 801 parseable lines in the main checkout's log, `seq` values exactly 1 to 801 with no gap or repeat, every parent present, and `validate-log` exit code 0. |
+| t07 CLI | `skills/events/scripts/events.py`, `skills/events/tests/test_cli.py`, `skills/events/tests/test_e2e_concurrency.py`, `skills/events/tests/run-tests.sh` | t02, t05, t13 | M, sonnet | Subcommands `emit`, `read`, `history`, `poll`, `check`, `validate-log`, `archive`, `prune`, with the flags, stdout formats and exit codes in Sections 6.4, 8 and 9.4. `emit` only parses arguments and calls `evlib.emit.emit`, and `archive` only parses arguments and calls `evlib.emit.archive`. The runner executes all `test_*.py` files and a CLI smoke test. `test_e2e_concurrency.py` builds a throwaway repository with two linked worktrees, writes a root with the CLI, then runs 4 `events.py emit` processes from each worktree (8 in all), each appending 100 events through the real CLI with `--trace` and `--parent-latest`, against a fixture registry and fixture skills whose limits cannot fire. It asserts 801 parseable lines in the main checkout's log, `seq` values exactly 1 to 801 with no gap or repeat, every parent present, and `validate-log` exit code 0. |
 | t08 Skill doc and evals | `skills/events/SKILL.md`, `skills/events/evals/evals.json`, `evals/events/<case>/` | t07 | M, sonnet | `SKILL.md` with `name`, `description`, `user-invocable: true` and the block from Section 3.5. It documents `/events check`, `/events read` and `/events history`. Eval cases follow `evals/CASE-SPEC.md`, with case counts mirrored in `evals.json`. |
 | t09 `/build` integration | `skills/build/SKILL.md`, `skills/build/references/events.md`, `skills/build/references/quick-mode.md`, `skills/build/evals/evals.json`, `evals/build/events-sidecar/` | t02, t07 | M, sonnet | The declaration block from Section 3.3 in the frontmatter. In `SKILL.md` body, only a short "Events sidecar (opt-in)" section: the `--events` flag, an instruction to read `references/events.md` only when `--events` is given, and one sentence in the Command safety rule (Phase 0) saying that emit payloads with agent-derived text go through `--payload-file`, never the command line. `references/events.md` holds the emit rules of Section 11.1, including the `--payload-file` rule, the root-failure rule, `--trace`, the `retry` decision and the permission rule, plus the table of emit points per phase that names the rows of Section 11.2. Matching one-line pointer in `quick-mode.md`. Every place where `/build` writes or rewrites `config.json` (Phase 0, Q0, approved additions at the CHECKPOINT) preserves an existing `events` key. No other wording in either file changes. `events.py check` exits 0 on the repository. |
 | t10 `/contract` documentation | `skills/contract/SKILL.md` | none | S, haiku | The "Event declarations (opt-in)" section described in Section 3.6. Nothing else changes. |
 | t11 Guard hook | `hooks/scripts/events-append-guard.sh`, `hooks/hooks.json`, `hooks/README.md`, `hooks/tests/run-tests.sh` | none | M, sonnet | Blocked until the decision in Section 13, item 16, is taken. Then: the hook from Section 9.6, registered and documented with its disable name. Tests cover allowed reads, allowed helper calls, allowed writes to `events/scratch/`, denied edits including `NotebookEdit` with `notebook_path`, relative, `..`, symlinked and differently cased paths, denied redirections, compound commands in which only one segment calls the helper, a parse failure, and fast-path timing under 50 ms, with and without jq. |
 | t12 Repository docs | `README.md`, `evals/README.md` | t08, t09 | S, haiku | `/events` added to the skills table and tree. Case and grader counts in `evals/README.md` updated by running the commands that file already lists. |
-| t13 Emit pipeline | `skills/events/scripts/evlib/emit.py`, `skills/events/tests/test_emit.py` | t03, t04, t05, t06 | L, opus | The complete emit transaction of Section 6.2 behind one function: trace binding, the root sequence of Section 7.2 (validate, supersede guard, archive, append), the inline-payload safety check of Section 9.4, parent resolution, field computation, attachments, validation, outcome events, the end-of-run scan, and the exit-code mapping. Tests cover every exit code and every outcome in Section 9.3, a rejected root that leaves the previous log active, a refused supersede with an open human request older than two hours, a mismatched `--trace`, and an in-process stress test with 8 processes from 2 worktrees calling `emit()` 200 times each that asserts contiguous, unique `seq` values. |
-| t99 Golden runs and integration | `skills/events/tests/fixtures/golden/`, `skills/events/tests/test_golden.py` | all | M, sonnet | Two golden logs that follow Section 11.3, extended with one fix cycle and one escalation, plus one log per case in Section 11.4 with its expected result. `events.py check` exits 0 on the real `skills/`. The full events runner and `bash hooks/tests/run-tests.sh` pass. |
+| t13 Emit pipeline | `skills/events/scripts/evlib/emit.py`, `skills/events/tests/test_emit.py` | t03, t04, t05, t06 | L, opus | The complete emit transaction of Section 6.2 behind one function: trace binding, the root sequence of Section 7.2 (validate, supersede guard, archive, append), the `archive` operation behind `events.py archive`, the inline-payload safety check of Section 9.4, parent resolution, field computation, attachments, validation, outcome events, the end-of-run scan, and the exit-code mapping. Tests cover every exit code and every outcome in Section 9.3, a rejected root that leaves the previous log active, a refused supersede with an open human request older than two hours, a mismatched `--trace`, a missing or malformed `--payload-file` (exit code 2, nothing written), the `--link joins-latest` resolution, and an in-process stress test with 8 processes from 2 worktrees calling `emit()` 200 times each that asserts contiguous, unique `seq` values. |
+| t99 Golden runs and integration | `skills/events/tests/fixtures/golden/`, `skills/events/tests/test_golden.py` | t01 to t10, t12, t13 | M, sonnet | Two golden logs that follow Section 11.3, extended with one fix cycle and one escalation, plus one log per case in Section 11.4 with its expected result. `events.py check` exits 0 on the real `skills/`. The full events runner and `bash hooks/tests/run-tests.sh` pass. |
 
 Waves: t04 and t10 start at once together with t01, and t11 starts when its pending decision is taken. Then t02, t03 and t05 run in parallel. Then t06, then t13, then t07, then t08 and t09 in parallel, then t12, then t99. The tightest chain is t01, t05, t06, t13, t07, t09, t99. The three concurrency-critical modules, t04 (store), t06 (validation) and t13 (emit), are opus tasks.
 
@@ -1278,7 +1294,8 @@ def allowed_reactions(topo: Topology, member: str, parent_type: str) -> tuple[st
 class LogIndex:
     trace_id: str | None
     last_seq: int
-    events: dict[str, dict]            # event_id -> {type, subject, depth, seq, children, family}
+    events: dict[str, dict]            # event_id -> {type, subject, depth, seq, parent, children, family, cap_counter}
+                                       # parent: parent event id or None; cap_counter: the event's own counter value when it was appended
     counters: dict[tuple, int]         # (key, type or group, retry budget id) -> count
     retry_budget: dict[str, str | None] # event_id -> id of its nearest ancestor retry decision
     open_workers: set[str]             # event ids of open worker branches
@@ -1309,7 +1326,8 @@ class EmitRequest:
     payload: dict
     payload_inline: bool                # True when given with --payload; triggers the safe-string check
     attach: dict[str, str]              # NAME -> PATH
-    links: list[dict]                   # caller-supplied joins and revises links
+    links: list[dict]                   # caller-supplied joins and revises links, by event id
+    joins_latest: list[str]             # "TYPE" or "TYPE@SUBJECT" values of --link joins-latest
     supersede: bool
 
 @dataclass(frozen=True)
@@ -1331,11 +1349,22 @@ def emit(state: State, req: EmitRequest, reg: Registry, topo: Topology) -> EmitR
     # become exit codes 2, 4 and 5. Takes the lock, opens the log only while holding it,
     # and performs Section 6.2 steps 2 to 9.
 
+def supersede_guard(state: State, index: LogIndex, now: datetime) -> str | None
+    # Section 7.2. Returns None when a root emit may archive the active log, or the refusal
+    # reason (last event under two hours old, or an unanswered request) when it may not.
+    # Pure: reads the index and the clock value it is given, writes nothing. Caller holds the lock.
+
+def archive(state: State, supersede: bool) -> EmitResult
+    # Behind `events.py archive`. Takes the lock, applies supersede_guard unless `supersede`
+    # is true, renames the active log to events/archive/<trace_id>.jsonl, and returns
+    # exit_code 0, 2 (refused by the guard, nothing written) or 4 (lock timeout).
+```
+
 ### 12.4 CLI reference (t07)
 
 | Subcommand | Arguments | Exit codes |
 | --- | --- | --- |
-| `emit` | Section 9.4 | 0, 1, 2, 3, 4, 5 |
+| `emit` | Section 9.4, including `--link joins-latest=TYPE@SUBJECT` | 0, 1, 2, 3, 4, 5 |
 | `read` | `[--file PATH] [--type GLOB]... [--subject S] [--since-seq N] [--format jsonl\|text\|tree]` | 0 on success, 2 on usage error |
 | `history` | `SUBJECT [--file PATH] [--format text\|json]` | 0, 2 |
 | `poll` | Section 6.4 | 0, 1, 2 |
