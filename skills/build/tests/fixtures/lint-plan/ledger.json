@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "requirements": [
+    {"id": "R-001", "requirement": "Items can be created", "criterion": "POST /items returns 201 with the new item", "source": "spec.md 2.1", "type": "BINDING", "scope": "task", "verification": "test: tests/items/create.spec.ts"},
+    {"id": "R-002", "requirement": "Item list is paginated", "criterion": "GET /items?page=2 returns the second page of 20", "source": "spec.md 2.2", "type": "BINDING", "scope": "task", "verification": "test: tests/items/list.spec.ts"},
+    {"id": "R-003", "requirement": "List latency", "criterion": "k6 at 50 rps reports p95 under 200ms for GET /items", "source": "prd.md Perf", "type": "BINDING", "scope": "integration", "verification": "cmd: perf:items"}
+  ]
+}

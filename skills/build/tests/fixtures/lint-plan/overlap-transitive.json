@@ -1,0 +1,14 @@
+{
+  "tasks": [
+    {"task_id": "t01", "description": "Scaffold server and item model", "complexity": "S",
+     "requirements": ["R-001"], "owned_files": ["package.json", "src/items/model.ts"], "depends_on": []},
+    {"task_id": "t02", "description": "Create endpoint", "complexity": "M",
+     "requirements": ["R-001"], "owned_files": ["src/items/create.ts"], "depends_on": ["t01"]},
+    {"task_id": "t03", "description": "Paginated list endpoint", "complexity": "M",
+     "requirements": ["R-002"], "deferred_requirements": ["R-003"],
+     "owned_files": ["src/items/list.ts"], "shared_files": ["src/items/model.ts"], "depends_on": ["t02"]},
+    {"task_id": "t04", "description": "List sorting", "complexity": "S",
+     "requirements": ["R-002"], "owned_files": ["src/items/sort.ts"], "shared_files": ["src/items/model.ts"],
+     "depends_on": []}
+  ]
+}

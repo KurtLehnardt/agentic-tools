@@ -149,7 +149,7 @@ The ledger is versioned. Any amendment mid-build appends a new version with a da
      Invalidates: t03 (must re-run), t05 (judge re-run only) -->
 ```
 
-Keep prior versions in `.claude/build/ledger-history/`. When a judge and a worker disagree about what was required, the diff answers it.
+Keep prior versions in `.claude/build/ledger-history/`. Regenerate `.claude/build/ledger.json` from every new version so `build-ctl lint-plan` checks against the current ledger. When a judge and a worker disagree about what was required, the diff answers it.
 
 ### Spec conflicts during the build
 
@@ -161,7 +161,7 @@ If any agent finds the spec wrong, self-contradictory, or impossible, it emits `
 
 Dispatch the planner (`subagent_type="plan"`, `model: "opus"`) with the ledger, the binding contracts and their check commands, and the user request. Require:
 
-1. Every step carries the requirement IDs it satisfies. A step satisfying none is either infrastructure (mark INFRA) or scope creep (delete it).
+1. Every step carries the requirement IDs it satisfies. A step satisfying none is either infrastructure (mark INFRA; `"infra": true` in `plan.json`) or scope creep (delete it).
 2. Every step targets ONE file or ONE logical change and is independently testable.
 3. Steps ordered by dependency, foundations first.
 4. Every step names the test or command that will prove it works.
@@ -170,6 +170,20 @@ Dispatch the planner (`subagent_type="plan"`, `model: "opus"`) with the ledger, 
 7. **A file classification for every touched file: EXCLUSIVE or SHARED** (see Phase 4).
 8. Risks and conflicts with existing code.
 9. A coverage table: every requirement ID → covering step numbers. Any requirement with zero steps is flagged explicitly, never omitted.
+
+### Plan lint (before the architect gate)
+
+Coverage and dependency order are checked by a script, not by the architect. From the planner's output, write `.claude/build/plan.json` yourself (the planner may have no Write tool): its steps as an ordered `tasks` list with `task_id`, `description`, `complexity`, `requirements`, `deferred_requirements`, `depends_on`, and `"infra": true` on INFRA steps. Write `.claude/build/ledger.json` from the approved ledger rows. Then run, with `CTL` the absolute path to this skill's `scripts/build-ctl`:
+
+```bash
+"$CTL" lint-plan --phase plan --plan .claude/build/plan.json --requirements .claude/build/ledger.json --json
+```
+
+- Exit 2: an input file is malformed. Fix the JSON you wrote and re-run.
+- Exit 1 (at least one `error` finding): send the findings back to the planner as blocking issues and re-run Phase 1. Do not dispatch the architect. Each lint failure counts as one failure toward the Phase 2 three-failure limit.
+- Exit 0: dispatch the architect with the plan, `plan.json`, and the report. The architect confirms that `plan.json` matches the plan's coverage table, then reviews design only. It cites the report as evidence for A1 and A8 and does not re-derive coverage or dependency order by hand.
+
+File ownership, the tier floor, turn budgets, and concurrency are task properties, so they are linted on the Phase 4 manifests. Rule ids, input schemas, and exit codes are in `references/build-ctl.md`.
 
 ---
 
@@ -204,7 +218,7 @@ Dispatch the architect (`model: "opus"`) with `references/architect-review-promp
 |||END_ARCHITECT_VERDICT|||
 ```
 
-APPROVED requires every criterion PASS and `unmapped_requirements` empty. Otherwise REVISE: append `blocking_issues` to the planner prompt, re-dispatch Phase 1. Three failures → escalate with the full criterion history, which tells the human *which check* keeps failing — far more useful than three declining scores. Advisory notes never block; they pass to workers as context.
+APPROVED requires every criterion PASS and `unmapped_requirements` empty. Otherwise REVISE: append `blocking_issues` to the planner prompt, re-dispatch Phase 1. Three failures (plan-lint failures count too) → escalate with the full criterion history, which tells the human *which check* keeps failing — far more useful than three declining scores. Advisory notes never block; they pass to workers as context.
 
 ---
 
@@ -284,6 +298,8 @@ Write `.claude/build/tasks/tNN.json` — `gate-check.sh` reads this:
   "diff_base": null
 }
 ```
+
+After writing the manifests, rebuild `.claude/build/plan.json` from them in dispatch order and run `"$CTL" lint-plan --phase manifest` with the same arguments as in Phase 1. Errors are decomposition defects, and the decomposition is yours: fix the manifests and re-run. If errors remain after three attempts, escalate to the human with the findings. Warnings (`LP-TIER-002`, `LP-CONCURRENCY-001`) go into the Phase 4.5 preview.
 
 `diff_base` is `null` until dispatch. For a task with `depends_on`, the orchestrator records the assembly head sha there (see Phase 5, "Incremental assembly"); `gate-check.sh` ignores it, the orchestrator passes it as `BUILD_DIFF_BASE`.
 
@@ -634,6 +650,7 @@ On failure, always report the **criterion** that failed and its evidence — nev
 
 **Included:**
 - `scripts/gate-check.sh` — the deterministic mechanical gate. Needs bash, git, python3. Project-agnostic: every command comes from `config.json`.
+- `scripts/build-ctl` — the deterministic control plane (python3, standard library only). `lint-plan` runs the mechanical plan checks in Phase 1 (`--phase plan`, before the architect gate) and Phase 4 (`--phase manifest`). Documented in `references/build-ctl.md`; tests in `tests/`.
 
 **Reference prompts:**
 - `references/architect-review-prompt.md` — Phase 2 architect gate: 8 blocking criteria, `|||ARCHITECT_VERDICT|||`, SPEC_CONFLICT protocol.

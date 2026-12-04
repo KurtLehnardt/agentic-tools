@@ -1,0 +1,16 @@
+{
+  "tasks": [
+    {"task_id": "t01", "description": "Scaffold server and dependencies", "complexity": "S",
+     "requirements": ["R-001"], "owned_files": ["package.json"], "depends_on": []},
+    {"task_id": "t02", "description": "Create endpoint", "complexity": "S",
+     "requirements": ["R-001"], "owned_files": ["src/items/create.ts"], "depends_on": ["t01"]},
+    {"task_id": "t03", "description": "List endpoint", "complexity": "S",
+     "requirements": ["R-002"], "owned_files": ["src/items/list.ts"], "depends_on": ["t01"]},
+    {"task_id": "t04", "description": "List perf index", "complexity": "S",
+     "deferred_requirements": ["R-003"], "owned_files": ["src/items/index.ts"], "depends_on": ["t01"]},
+    {"task_id": "t05", "description": "Create validation", "complexity": "S",
+     "requirements": ["R-001"], "owned_files": ["src/items/validate.ts"], "depends_on": ["t01"]},
+    {"task_id": "t06", "description": "List sorting", "complexity": "S",
+     "requirements": ["R-002"], "owned_files": ["src/items/sort.ts"], "depends_on": ["t03"]}
+  ]
+}
