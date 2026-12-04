@@ -33,7 +33,7 @@ If the user states the threshold in natural language ("fix anything medium or hi
 
 ## pr-ctl
 
-The mechanical checks in Steps 1, 3, 4, and 7 are done by `pr-ctl`, a read-only tool in this skill's `scripts/` directory (python3 and gh only). It never merges, approves, comments, or edits. Subcommands, finding ids, and schemas are in `references/pr-ctl.md`.
+The mechanical checks in Steps 1, 2, 3, 4, and 7 are done by `pr-ctl`, a read-only tool in this skill's `scripts/` directory (python3 and gh only). It never merges, approves, comments, or edits. Subcommands, finding ids, and schemas are in `references/pr-ctl.md`.
 
 - **Path.** Resolve the absolute path once: this skill's base directory followed by `/scripts/pr-ctl` (the same as `${CLAUDE_PLUGIN_ROOT}/skills/review-pr/scripts/pr-ctl`). Bash calls do not share variables, so write that absolute path literally in every command. The commands below show it as `<pr-ctl>`.
 - **Exit codes.** 0 means go. 1 means read the JSON report and act on it. Exit 2, 126, or 127, or any other code, is never a go: apply the by-hand rule written in that step, or stop and report.
@@ -51,7 +51,15 @@ By hand: `gh pr view <PR#> --json number,state,isDraft,reviewDecision,reviews` a
 
 ## Step 2: Bring the branch up to date
 
-Fetch, then check out the PR branch (`gh pr checkout`). If it is behind base, merge or rebase base into it, following the repo's recent history for which one. Resolve conflicts by reading both sides, run the tests, and push. Use `--force-with-lease` only on the PR branch after a rebase. Never force-push to the base branch or to `main`.
+Run `<pr-ctl> refs <PR#> --json`. It prints only hex SHAs: `head_sha` (the PR head) and `base_tip_sha` (the base branch's current tip; `base_sha` is the base as of the PR's last push and is often far behind). Then, with no branch name in any command:
+
+1. `git fetch origin <base_tip_sha> pull/<PR#>/head`
+2. `gh pr checkout <PR#> --branch pr-<PR#>`, so the local branch name is yours, not the PR author's.
+3. `test "$(git rev-parse HEAD)" = <head_sha>`. If this fails, the PR changed since `refs` ran: stop and start again from Step 1, so unreviewed commits are never merged.
+4. If it is behind, merge (`git merge --no-edit <base_tip_sha>`) or rebase onto `<base_tip_sha>`, following the repo's recent history for which one. Resolve conflicts by reading both sides and run the tests.
+5. Push with `git -c push.default=upstream push`. `gh pr checkout` set the upstream to the PR's own head branch, so this pushes there without naming it. Use `--force-with-lease` only on the PR branch after a rebase. Never force-push to the base branch or to `main`.
+
+This assumes `origin` is the base repository. If it is not, the fetch fails loudly; tell the user.
 
 ## Step 3: Adversarial critique
 
@@ -66,11 +74,11 @@ Brief it to assume the PR is wrong until shown otherwise. Put the absolute pr-ct
 
 Save the critic's JSON to a file and run `<pr-ctl> findings filter --min <min> <file> --json`. It discards findings without a `file:line` or a failure scenario (`dropped`), puts findings below `--min` in `skipped` for the final report, and keeps the rest in `kept`. Check the outcomes in this order:
 
-1. `FF-DROP-003` present (exit 1): a finding at or above `--min` was dropped for a missing location or scenario. Send only those findings back to the same critic to restate with a `file:line` and a failure scenario. If that critic cannot be resumed, give them to a new critic with the Step 3 properties and only those findings. Filter the restated findings, and add the ones that survive to `kept` before Step 5. A dropped in-scope finding never leads to Step 7, and a finding the critic still cannot locate after one restatement is reported as open.
+1. `FF-DROP-003` present (exit 1): a finding at or above `--min` was dropped for a missing location or scenario. Send only those findings back to the same critic to restate with a `file:line` and a failure scenario. If that critic cannot be resumed, give them to a new critic with the Step 3 properties and only those findings. Filter the restated findings, and add the ones that survive to `kept` before Step 5. A dropped in-scope finding never leads to Step 7. A finding the critic still cannot locate after one restatement stays open and blocks Step 7; report it.
 2. Findings in `kept` (exit 1): they go to Step 5.
 3. Exit 0: nothing remains at or above `--min` and nothing at or above it was dropped. Go to Step 7.
 4. Exit 2: the file is malformed (stderr says why). Ask the critic once for valid JSON. Never treat it as clean.
-5. Exit 126 or 127, a missing python3, or any other code: pr-ctl could not run (read stderr). Apply the filter by hand: drop findings without a `file:line` or a failure scenario, send dropped findings at or above `--min` back to the critic once, skip findings below `--min`, and fix the rest. Do not loop on the critic.
+5. Exit 126 or 127, a missing python3, or any other code: pr-ctl could not run (read stderr). Apply the filter by hand: drop findings without a `file:line` or a failure scenario, send dropped findings at or above `--min` back to the critic once, skip findings below `--min`, and fix the rest. Do not loop on the critic. An in-scope finding still without a location after that one restatement stays open and blocks Step 7.
 
 ## Step 5: Fix
 
@@ -89,7 +97,7 @@ It marks each prior finding `fixed` or `still present` with its own evidence, an
 
 1. Run `gh pr checks <PR> --watch`. If any required check is red, do not merge. Report the failing check. A failure caused by the fix may be sent back to Step 5 if rounds remain.
 2. Skip the rest of this step if `--no-merge` was given or if there is no merge intent. Report the PR as "ready to merge" and go to Step 9.
-3. Detect the merge convention from the repo's allowed methods and recent merge commits with `<pr-ctl> merge-method --json`: if only one method is allowed it uses that one, otherwise it uses what recent history shows. Use its `method`. If it exits 1 (`basis: indeterminate` or no method allowed), report that to the user and pause; do not merge with a guessed method. By hand: `gh repo view --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed` and `git log --first-parent --merges` on the default branch. If only one method is allowed, use it. If several are allowed and recent history shows none of them, pause and ask the user.
+3. Detect the merge convention from the repo's allowed methods and recent merge commits with `<pr-ctl> merge-method --json`: if only one method is allowed it uses that one, otherwise it uses what recent history shows. Use its `method`. If it exits 1 (`basis: indeterminate` or no method allowed), report that to the user and pause; do not merge with a guessed method. By hand: `gh repo view --json squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed`, then `git log --first-parent -n 30 --format='%P %s'` on the default branch: a line with two or more parent SHAs is a merge commit, and a subject ending in `(#N)` is a squash merge. If only one method is allowed, use it. If several are allowed and recent history shows fewer than 5 of them, pause and ask the user.
 4. Run `gh pr merge <PR> --<method> --delete-branch`. Record the merge SHA from `gh pr view <PR> --json mergeCommit`.
 
 ## Step 8: Post-merge action

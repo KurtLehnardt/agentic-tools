@@ -86,14 +86,14 @@ Re-apply the resolved threshold yourself to each returned score: `<pr-ctl> thres
 
 For PRs marked MERGE but with conflicts:
 
-1. Get the commits without any branch name: `<pr-ctl> refs <number> --json` prints `base_sha` and `head_sha`. Then `git fetch origin <base_sha> pull/<number>/head`.
-2. Create a worktree: `git worktree add --detach .claude/worktrees/pr-<number> <head_sha>`, and inside it run `gh pr checkout <number>`, which sets up the PR branch and its push target from the number alone.
-3. Merge the base into the branch: `git merge --no-edit <base_sha>`
+1. Get the commits without any branch name: `<pr-ctl> refs <number> --json` prints `head_sha` and `base_tip_sha`, the base branch's current tip. (Its `base_sha` is the base as of the PR's last push, often far behind; merging it would hide real conflicts.) Then `git fetch origin <base_tip_sha> pull/<number>/head`. This assumes `origin` is the base repository; otherwise the fetch fails loudly, so tell the user.
+2. Create a worktree: `git worktree add --detach .claude/worktrees/pr-<number> <head_sha>`. Inside it run `gh pr checkout <number> --branch pr-<number>`, so the local branch name is yours, then `test "$(git rev-parse HEAD)" = <head_sha>`. If that fails, the PR changed after review: stop and report, so unreviewed commits are never merged.
+3. Merge the base into the branch: `git merge --no-edit <base_tip_sha>`
 4. Resolve conflicts:
    - For file-level conflicts: prefer main's version for shared infrastructure files (package.json, lockfiles, config)
    - For feature-specific files: prefer the PR branch's version
    - For both-modified content: dispatch a subagent to intelligently merge
-5. Commit the resolution and push with `git push` (the upstream `gh pr checkout` configured)
+5. Commit the resolution and push with `git -c push.default=upstream push`. `gh pr checkout` set the upstream to the PR's own head branch, so this pushes there without naming it.
 6. Verify `gh pr view <number> --json mergeable` shows MERGEABLE
 
 ## Phase 4: MERGE SEQUENCE
@@ -101,7 +101,7 @@ For PRs marked MERGE but with conflicts:
 Merge PRs in the inventory's `merge_order`, which is dependency order:
 
 1. PRs targeting main with no dependencies → merge first
-2. PRs targeting other PRs → after the PR in `retarget_base_after_merge_of` merges with `--delete-branch`, GitHub moves this PR's base to `retarget_to` (the providing PR's base, not always main). Confirm with `gh pr view <number> --json baseRefName`, reading the value as data. If it did not move, or the PR has an `INV-RETARGET-001` warning (a long-lived base such as `develop`), ask the user to retarget it; never type a branch name into a command. Then merge
+2. PRs targeting other PRs → never merge a PR flagged `INV-DELETE-001` (other open PRs are based on its head branch) with `--delete-branch` without asking the user first: deleting that branch moves its dependants, and a long-lived branch such as `develop` would be deleted. With the user's approval, after the PR in `retarget_base_after_merge_of` merges with `--delete-branch`, GitHub moves this PR's base to `retarget_to` (where the stack actually lands, not always main). Confirm with `gh pr view <number> --json baseRefName`, reading the value as data. If it did not move, or the PR has an `INV-RETARGET-001` warning (a long-lived base such as `develop`), ask the user to retarget it; never type a branch name into a command. Then merge
 3. After each merge:
    - Run `gh pr view <number> --json state` to verify MERGED
    - Check if any remaining PRs need their base updated

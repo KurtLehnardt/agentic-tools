@@ -329,6 +329,9 @@ GITHUB_COMMITTER = ("GitHub", "noreply@github.com")
 
 
 FIRST_PARENT_LIMIT = 30
+# Fewer classified commits than this (for allowed methods) is too little
+# evidence to pick between several allowed methods; the result is indeterminate.
+MIN_CLASSIFIED = 5
 
 
 def first_parent_chain(target_oid, nodes, limit=FIRST_PARENT_LIMIT):
@@ -356,11 +359,33 @@ def first_parent_chain(target_oid, nodes, limit=FIRST_PARENT_LIMIT):
     return chain
 
 
+def chain_truncated(target_oid, nodes, chain, limit=FIRST_PARENT_LIMIT):
+    """True when the walk stopped because the next commit was outside the fetched window.
+
+    Stopping at a root commit, at the ``limit``, or at a repeat is not truncation.
+    """
+    if not isinstance(target_oid, str):
+        return False
+    if not chain:
+        return True
+    if len(chain) >= limit:
+        return False
+    known = {n.get("oid") for n in nodes or [] if isinstance(n, dict)}
+    parents = ((chain[-1].get("parents") or {}).get("nodes")) or []
+    first = parents[0] if parents and isinstance(parents[0], dict) else {}
+    nxt = first.get("oid")
+    return isinstance(nxt, str) and nxt not in known
+
+
 def classify_commit(parent_count, subject, committer_name=None, committer_email=None,
                     is_pr_merge_commit=False):
     """Classify one first-parent default-branch commit as merge, squash, rebase, or None.
 
-    - Two or more parents: a merge commit.
+    Every method needs ``is_pr_merge_commit``: the commit's associated PR
+    records this very commit as its merge commit. Rewritten history loses those
+    associations, so it gives no signal instead of a misleading one.
+
+    - Two or more parents and the PR's merge commit: a merge commit.
     - One parent that is its PR's merge commit (``is_pr_merge_commit``) and a
       subject ending in "(#N)": a squash merge.
     - One parent that is its PR's merge commit, no "(#N)", and GitHub as the
@@ -368,9 +393,11 @@ def classify_commit(parent_count, subject, committer_name=None, committer_email=
     - Anything else (a direct push, a commit with no associated PR, a commit
       that is not the PR's recorded merge commit) gives no signal.
     """
+    if not is_pr_merge_commit:
+        return None
     if parent_count >= 2:
         return "merge"
-    if parent_count != 1 or not is_pr_merge_commit:
+    if parent_count != 1:
         return None
     if isinstance(subject, str) and _SQUASH_SUBJECT_RE.search(subject):
         return "squash"
@@ -389,9 +416,10 @@ def merge_method(allowed, history):
     - Exactly one allowed: use it.
     - Several allowed: the allowed method recent history shows most. A tie goes
       to the method of the newest classified commit.
-    - Several allowed and no history signal for any allowed method: error
-      MM-INDETERMINATE-001, no method. The skill text does not say what to do
-      here, so the tool never guesses; the caller reports it and pauses.
+    - Several allowed and fewer than MIN_CLASSIFIED commits classified as an
+      allowed method: error MM-INDETERMINATE-001, no method. The skill text does
+      not say what to do here, so the tool never guesses; the caller reports it
+      and pauses.
     """
     allowed_list = [m for m in METHODS if allowed.get(m) is True]
     counts = {m: 0 for m in METHODS}
@@ -413,12 +441,13 @@ def merge_method(allowed, history):
     if len(allowed_list) == 1:
         return allowed_list[0], "only_allowed", out, counts
     best = max(counts[m] for m in allowed_list)
-    if best > 0:
+    if sum(counts[m] for m in allowed_list) >= MIN_CLASSIFIED:
         leaders = [m for m in allowed_list if counts[m] == best]
         chosen = leaders[0] if len(leaders) == 1 else newest
         return chosen, "history", out, counts
     out.append(finding("MM-INDETERMINATE-001", "error",
-                       "Several merge methods are allowed and recent history shows none of them. "
+                       "Several merge methods are allowed and recent history shows too few of them "
+                       "to decide. "
                        "Report this to the user and pause; do not merge with a guessed method."))
     return None, "indeterminate", out, counts
 

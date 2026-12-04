@@ -234,37 +234,57 @@ def build_preflight(doc):
 # ---------------------------------------------------------------------------
 # refs
 
-REFS_FIELDS = "number,baseRefOid,headRefOid"
+REFS_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { number baseRefOid headRefOid baseRef { target { oid } } }
+  }
+}"""
 
 
 def refs(number=None, repo=None, timeout=gh.DEFAULT_TIMEOUT):
-    """The PR's number and its base and head commit SHAs, and nothing else.
+    """The PR's number and its commit SHAs, and nothing else.
 
     Branch names are attacker-chosen and may contain shell syntax, so they are
     never requested or printed. The output holds only a validated PR number and
     validated hex SHAs, which are safe to place in a git command.
+
+    ``baseRefOid`` is the base tip recorded at the PR's last head push, not the
+    base branch's current tip, so the current tip comes from ``baseRef.target``.
     """
-    argv = ["pr", "view"] + _repo_args(repo) + ["--json", REFS_FIELDS]
-    if number is not None:
-        argv += ["--", str(number)]
-    doc = _loads(gh.run_gh(argv, timeout=timeout), "gh pr view")
-    return build_refs(doc, number)
+    if number is None:
+        doc = _loads(gh.run_gh(["pr", "view"] + _repo_args(repo) + ["--json", "number"], timeout=timeout),
+                     "gh pr view")
+        if not isinstance(doc, dict) or _int(doc.get("number")) is None:
+            raise InputError("gh pr view did not return a pull request")
+        number = validate.pr_number(str(doc["number"]))
+    argv = (["api", "graphql", "-f", "query=" + REFS_QUERY] + _graphql_repo_fields(repo)
+            + ["-F", "number=%d" % number])
+    data = _graphql_data(gh.run_gh(argv, timeout=timeout), "gh api graphql")
+    return build_refs(data.get("pullRequest"), number)
 
 
-def build_refs(doc, number=None):
+def build_refs(doc, number):
     if not isinstance(doc, dict) or _int(doc.get("number")) is None:
-        raise InputError("gh pr view did not return a pull request")
+        raise InputError("gh api graphql did not return the pull request")
     got = validate.pr_number(str(doc["number"]))
-    if number is not None and got != number:
-        raise InputError("gh pr view returned a different pull request")
+    if got != number:
+        raise InputError("gh api graphql returned a different pull request")
+    base_ref = doc.get("baseRef")
+    tip = ((base_ref.get("target") or {}).get("oid")) if isinstance(base_ref, dict) else None
+    if tip is None:
+        raise InputError("the PR's base branch no longer exists, so its current tip is unknown")
     try:
         base = validate.sha(doc.get("baseRefOid"))
         head = validate.sha(doc.get("headRefOid"))
+        base_tip = validate.sha(tip)
     except InputError:
-        raise InputError("gh pr view returned a base or head commit id that is not a full hex SHA")
-    return _report("refs", [], pr=got, base_sha=base, head_sha=head,
-                   fetch_argv=["git", "fetch", "origin", base, "pull/%d/head" % got],
+        raise InputError("gh api graphql returned a commit id that is not a full hex SHA")
+    pull_ref = "pull/%d/head" % got
+    return _report("refs", [], pr=got, base_sha=base, head_sha=head, base_tip_sha=base_tip,
+                   fetch_argv=["git", "fetch", "origin", base, pull_ref],
                    diff_argv=["git", "diff", "%s...%s" % (base, head)],
+                   update_fetch_argv=["git", "fetch", "origin", base_tip, pull_ref],
+                   update_merge_argv=["git", "merge", "--no-edit", base_tip],
                    untrusted_text_fields=[])
 
 
@@ -323,19 +343,24 @@ MERGE_METHOD_QUERY = """query($owner: String!, $name: String!) {
       name
       target { ... on Commit { oid history(first: 100) { nodes {
         oid message parents(first: 2) { totalCount nodes { oid } } committer { name email }
-        associatedPullRequests(first: 1) { nodes { mergeCommit { oid } } } } } } }
+        associatedPullRequests(first: 5) { nodes { mergeCommit { oid } } } } } } }
     }
   }
 }"""
 
 
 def _is_pr_merge_commit(node):
-    """True when the commit's associated PR records this very commit as its merge commit."""
+    """True when any associated PR records this very commit as its merge commit."""
     try:
-        merge_oid = node["associatedPullRequests"]["nodes"][0]["mergeCommit"]["oid"]
-    except (KeyError, IndexError, TypeError):
+        prs = node["associatedPullRequests"]["nodes"]
+    except (KeyError, TypeError):
         return False
-    return isinstance(merge_oid, str) and merge_oid == node.get("oid")
+    oid = node.get("oid")
+    for pr in prs if isinstance(prs, list) else []:
+        merge_commit = pr.get("mergeCommit") if isinstance(pr, dict) else None
+        if isinstance(merge_commit, dict) and isinstance(oid, str) and merge_commit.get("oid") == oid:
+            return True
+    return False
 
 
 def _subject(message):
@@ -361,17 +386,24 @@ def build_merge_method(data):
     target = ref.get("target") if isinstance(ref.get("target"), dict) else {}
     nodes = ((target.get("history") or {}).get("nodes")) or []
     history = []
-    for node in rules.first_parent_chain(target.get("oid"), nodes):
+    chain = rules.first_parent_chain(target.get("oid"), nodes)
+    truncated = rules.chain_truncated(target.get("oid"), nodes, chain)
+    for node in chain:
         parents = _int((node.get("parents") or {}).get("totalCount")) or 0
         committer = node.get("committer") if isinstance(node.get("committer"), dict) else {}
         history.append(rules.classify_commit(parents, _subject(node.get("message")),
                                              committer.get("name"), committer.get("email"),
                                              _is_pr_merge_commit(node)))
     method, basis, findings, counts = rules.merge_method(raw, history)
+    if truncated:
+        findings.append(rules.finding("MM-TRUNCATED-001", "info",
+                                      "The first-parent walk left the 100 fetched commits before reaching 30 "
+                                      "commits, so fewer commits were classified."))
     flag = {"squash": "--squash", "merge": "--merge", "rebase": "--rebase"}.get(method)
     return _report("merge-method", findings, method=method, flag=flag, basis=basis, allowed=raw,
                    history={"commits": len(history), "merge": counts["merge"], "squash": counts["squash"],
-                            "rebase": counts["rebase"], "unclassified": sum(1 for h in history if h is None)},
+                            "rebase": counts["rebase"], "unclassified": sum(1 for h in history if h is None),
+                            "truncated": truncated},
                    untrusted_text_fields=[])
 
 

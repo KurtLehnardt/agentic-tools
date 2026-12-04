@@ -79,7 +79,7 @@ The order is a topological sort with ties broken by the lower PR number. PRs in 
 
 When `complete` is false, more than 100 PRs are open and only the oldest 100 were read. Stop and report; never merge on a partial inventory.
 
-Fields: `repo`, `default_branch`, `complete`, `merge_order`, `cycles`, `blocked_by_cycle`, and `prs[]` with `number`, `title`, `url`, `draft`, `mergeable` (`MERGEABLE`, `CONFLICTING`, or `UNKNOWN`), `review_decision`, `ci_rollup` (`SUCCESS`, `FAILURE`, `PENDING`, `ERROR`, `EXPECTED`, `NONE` when the head has no checks, or `UNKNOWN`), `additions`, `deletions`, `changed_files`, `base`, `head`, `head_sha`, `cross_repo`, `created_at`, `depends_on[]` (`{"pr", "kind": "base"|"declared"}`), `retarget_base_after_merge_of[]` and `retarget_to`. For a short-lived stacked PR (exactly one open PR provides its base, and no other PR targets that branch), `retarget_base_after_merge_of` names the providing PR and `retarget_to` is the providing PR's own base, which is not always the default branch. When the providing PR merges with `--delete-branch`, GitHub moves this PR to `retarget_to` itself. Check the new base with `gh pr view <n> --json baseRefName` and read it as data; never type a branch name into a command. When several PRs target the same branch or several PRs provide it, the branch is likely long-lived (for example `develop`), so pr-ctl emits `INV-RETARGET-001` instead of a retarget: ask the user. `mergeable` is a snapshot. GitHub often reports `UNKNOWN` until it computes it, so re-query `gh pr view <n> --json mergeable` before acting on it.
+Fields: `repo`, `default_branch`, `complete`, `merge_order`, `cycles`, `blocked_by_cycle`, and `prs[]` with `number`, `title`, `url`, `draft`, `mergeable` (`MERGEABLE`, `CONFLICTING`, or `UNKNOWN`), `review_decision`, `ci_rollup` (`SUCCESS`, `FAILURE`, `PENDING`, `ERROR`, `EXPECTED`, `NONE` when the head has no checks, or `UNKNOWN`), `additions`, `deletions`, `changed_files`, `base`, `head`, `head_sha`, `cross_repo`, `created_at`, `depends_on[]` (`{"pr", "kind": "base"|"declared"}`), `retarget_base_after_merge_of[]` and `retarget_to`. For a short-lived stacked PR (exactly one open PR provides its base, and no other PR targets that branch), `retarget_base_after_merge_of` names the providing PR and `retarget_to` is where GitHub will actually move this PR: the providing PR's base, followed through the stack (for c → b → a → main, both b's and c's PRs land on main). It is not always the default branch. When the providing PR merges with `--delete-branch`, GitHub moves this PR to `retarget_to` itself. Check the new base with `gh pr view <n> --json baseRefName` and read it as data; never type a branch name into a command. When several PRs target the same branch or several PRs provide it, the branch is likely long-lived (for example `develop`), so pr-ctl emits `INV-RETARGET-001` instead of a retarget: ask the user. `mergeable` is a snapshot. GitHub often reports `UNKNOWN` until it computes it, so re-query `gh pr view <n> --json mergeable` before acting on it.
 
 | Id | Severity | Fires when |
 | --- | --- | --- |
@@ -91,6 +91,7 @@ Fields: `repo`, `default_branch`, `complete`, `merge_order`, `cycles`, `blocked_
 | `INV-DEPS-002` | warning | `--depends` names a dependant PR that is not open. It is ignored. |
 | `INV-DEPS-003` | warning | The inventory is incomplete and a declared dependency names a PR that was not read. It may still be open. |
 | `INV-RETARGET-001` | warning | A PR targets the head of another open PR, but that branch is shared with other PRs or provided by several PRs. It is not retargeted; ask the user. |
+| `INV-DELETE-001` | warning | Other open PRs (`dependants`) are based on this PR's head branch. Never merge it with `--delete-branch` without asking the user: deleting the branch moves the dependants to this PR's base, and a long-lived branch such as `develop` would be deleted. |
 | `INV-CONFLICT-001` | warning | A PR conflicts with its base. |
 | `INV-DRAFT-001` | info | A PR is a draft. |
 | `INV-CI-001` | info | A PR's head has no check rollup, or one pr-ctl does not recognise. |
@@ -166,19 +167,21 @@ GitHub returns history in git-log order, which includes commits from PR branches
 
 The subject is the first line of the full message; GitHub's `messageHeadline` is cut with an ellipsis and would hide a trailing `(#N)`. Each first-parent commit is classified:
 
-- two or more parents: a merge commit;
+- two or more parents, recorded as its associated PR's merge commit: a merge commit;
 - one parent, recorded as its associated PR's merge commit, and a subject ending in `(#N)`: a squash merge;
 - one parent, recorded as its associated PR's merge commit, no `(#N)`, and GitHub (`GitHub <noreply@github.com>`) as the committer: a rebase merge (for a multi-commit rebase only the last commit is the recorded merge commit, so the others are unclassified);
 - anything else (a direct push, a commit with no associated PR, a commit that is not its PR's merge commit) gives no signal.
+
+Every method needs the association (any of up to 5 associated PRs whose `mergeCommit` is that commit). Rewritten history loses every association, so it gives no signal rather than letting old merge commits outvote the real squash merges. If the walk leaves the 100 fetched commits before reaching 30 (not at a root or the limit), `history.truncated` is true and `MM-TRUNCATED-001` (info) is added.
 
 Then:
 
 - One method allowed: use it (`basis: only_allowed`).
 - Several allowed: the allowed method recent history shows most (`basis: history`). A tie goes to the newest such commit.
-- Several allowed and no history signal for any allowed method: `MM-INDETERMINATE-001` (error, exit 1, `method: null`, `basis: indeterminate`). pr-ctl never guesses. Report it to the user and pause.
+- Several allowed and fewer than 5 commits (`MIN_CLASSIFIED` in `rules.py`) classified as an allowed method: `MM-INDETERMINATE-001` (error, exit 1, `method: null`, `basis: indeterminate`). pr-ctl never guesses from too little evidence. Report it to the user and pause.
 - None allowed: `MM-NONE-001` (error, exit 1).
 
-`MM-HISTORY-002` (info) notes history for a method the repo no longer allows. Fields: `method`, `flag` (for example `--squash`), `basis`, `allowed`, `history` counts (`commits`, `merge`, `squash`, `rebase`, `unclassified`). If the allowed methods cannot be read, the exit code is 2.
+`MM-HISTORY-002` (info) notes history for a method the repo no longer allows. Fields: `method`, `flag` (for example `--squash`), `basis`, `allowed`, `history` (`commits`, `merge`, `squash`, `rebase`, `unclassified`, `truncated`). If the allowed methods cannot be read, the exit code is 2.
 
 ## refs
 
@@ -186,7 +189,14 @@ Then:
 <pr-ctl> refs [<pr>] [--repo OWNER/NAME] [--json]
 ```
 
-Runs `gh pr view --json number,baseRefOid,headRefOid` and prints only `pr`, `base_sha`, and `head_sha`, after checking that the number is a positive integer and both SHAs are full 40 or 64 character hex ids (anything else exits 2). Branch names, titles, and bodies are never requested or printed, so `untrusted_text_fields` is empty and every value is safe to put in a git command. It also prints `fetch_argv` (`git fetch origin <base_sha> pull/<pr>/head`) and `diff_argv` (`git diff <base_sha>...<head_sha>`).
+One `gh api graphql` call reads the PR's `number`, `baseRefOid`, `headRefOid`, and `baseRef { target { oid } }` (without a PR number, `gh pr view --json number` finds the current branch's PR first). It prints only `pr`, `base_sha`, `head_sha`, and `base_tip_sha`, after checking that the number is a positive integer and every SHA is a full 40 or 64 character hex id (anything else, or a deleted base branch, exits 2). Branch names, titles, and bodies are never requested or printed, so `untrusted_text_fields` is empty and every value is safe to put in a git command.
+
+- `base_sha` is `baseRefOid`: the base tip recorded at the PR's last head push. It is **not** the base branch's current tip and can be far behind it. Use it only for the read-only review diff: `fetch_argv` (`git fetch origin <base_sha> pull/<pr>/head`) and `diff_argv` (`git diff <base_sha>...<head_sha>`).
+- `base_tip_sha` is the base branch's current tip. Use it whenever the PR branch is brought up to date: `update_fetch_argv` (`git fetch origin <base_tip_sha> pull/<pr>/head`) and `update_merge_argv` (`git merge --no-edit <base_tip_sha>`). Merging `base_sha` instead would report "Already up to date" and hide real conflicts.
+
+To update a PR branch, the skills run `gh pr checkout <pr> --branch pr-<pr>` (a local branch name of our choosing, not the author's), check `test "$(git rev-parse HEAD)" = <head_sha>` so a force-push after review is never merged unreviewed, and push with `git -c push.default=upstream push`. `gh pr checkout` sets the upstream to the PR's own head branch, so that push needs no branch name.
+
+These commands assume `origin` is the base repository. If it is not, the fetch fails loudly; tell the user.
 
 `pull/<pr>/head` is GitHub's read-only ref for every PR, including PRs from forks, whose head branches are not under `origin/`. GitHub also serves a reachable commit by its SHA, so the base SHA can be fetched directly. The diff names explicit SHAs rather than `FETCH_HEAD`, because with two fetched refs `FETCH_HEAD` resolves to the first one. If either SHA cannot be fetched (for example, the PR was force-pushed since `refs` ran), run `refs` again once; if it still fails, tell the user instead of reviewing a partial diff.
 

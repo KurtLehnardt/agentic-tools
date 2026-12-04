@@ -319,11 +319,15 @@ class CiGateTest(unittest.TestCase):
 
 
 class MergeMethodTest(unittest.TestCase):
+    ALL = {"squash": True, "merge": True, "rebase": True}
+
     def test_classify(self):
-        self.assertEqual(rules.classify_commit(2, "Merge pull request #3 from x"), "merge")
+        self.assertEqual(rules.classify_commit(2, "Merge pull request #3 from x", is_pr_merge_commit=True), "merge")
         self.assertEqual(rules.classify_commit(1, "feat: thing (#42)", is_pr_merge_commit=True), "squash")
         self.assertEqual(rules.classify_commit(1, "feat: thing (#42) ", is_pr_merge_commit=True), "squash")
-        # Without its PR recording it as the merge commit, a commit gives no signal.
+        # Without its PR recording it as the merge commit, no commit gives a signal,
+        # merge commits included (rewritten history loses every association).
+        self.assertIsNone(rules.classify_commit(2, "Merge pull request #3 from x"))
         self.assertIsNone(rules.classify_commit(1, "feat: thing (#42)"))
         self.assertIsNone(rules.classify_commit(1, "feat: thing", is_pr_merge_commit=True))
         self.assertIsNone(rules.classify_commit(1, "(#42) feat: thing", is_pr_merge_commit=True))
@@ -343,47 +347,57 @@ class MergeMethodTest(unittest.TestCase):
         self.assertEqual(ids(out), ["MM-NONE-001"])
 
     def test_history_wins(self):
-        allowed = {"squash": True, "merge": True, "rebase": True}
-        self.assertEqual(rules.merge_method(allowed, ["squash", None, "squash", "merge"])[:2], ("squash", "history"))
-        self.assertEqual(rules.merge_method(allowed, ["merge", "merge", "squash"])[:2], ("merge", "history"))
+        self.assertEqual(rules.merge_method(self.ALL, ["squash", None, "squash", "merge", "squash", "squash"])[:2],
+                         ("squash", "history"))
+        self.assertEqual(rules.merge_method(self.ALL, ["merge", "merge", "squash", "merge", "merge"])[:2],
+                         ("merge", "history"))
+
+    def test_minimum_evidence_boundary(self):
+        self.assertEqual(rules.MIN_CLASSIFIED, 5)
+        four = ["squash"] * 4 + [None] * 10
+        self.assertEqual(rules.merge_method(self.ALL, four)[:2], (None, "indeterminate"))
+        self.assertEqual(rules.merge_method(self.ALL, four + ["squash"])[:2], ("squash", "history"))
 
     def test_tie_goes_to_newest(self):
         allowed = {"squash": True, "merge": True, "rebase": False}
-        self.assertEqual(rules.merge_method(allowed, [None, "squash", "merge"])[0], "squash")
-        self.assertEqual(rules.merge_method(allowed, ["merge", "squash"])[0], "merge")
+        self.assertEqual(rules.merge_method(allowed, [None, "squash", "merge", "squash", "merge", "rebase",
+                                                      "squash", "merge"])[0], "squash")
+        self.assertEqual(rules.merge_method(allowed, ["merge", "squash", "merge", "squash", "squash", "merge"])[0],
+                         "merge")
 
     def test_no_signal_is_indeterminate_never_a_guess(self):
         for history in ([], [None, None]):
             with self.subTest(history=history):
-                method, basis, out, _ = rules.merge_method({"squash": True, "merge": True, "rebase": True}, history)
+                method, basis, out, _ = rules.merge_method(self.ALL, history)
                 self.assertEqual((method, basis), (None, "indeterminate"))
                 self.assertEqual(ids(out), ["MM-INDETERMINATE-001"])
                 self.assertTrue(rules.has_errors(out))
         # History only for a method the repo no longer allows is no signal either.
-        method, basis, _, _ = rules.merge_method({"squash": True, "merge": False, "rebase": True}, ["merge"])
+        method, basis, _, _ = rules.merge_method({"squash": True, "merge": False, "rebase": True}, ["merge"] * 9)
         self.assertEqual((method, basis), (None, "indeterminate"))
 
     def _classified(self, commits):
         return [rules.classify_commit(*c) for c in commits]
 
     def test_repo_styles(self):
-        allowed = {"squash": True, "merge": True, "rebase": True}
         web = ("GitHub", "noreply@github.com")
         me = ("Dev", "dev@example.invalid")
-        rebase_repo = [(1, "fix: b", *web, True), (1, "feat: a", *web, True), (1, "chore: c", *web, True)]
-        squash_repo = [(1, "fix: b (#9)", *web, True), (1, "feat: a (#8)", *web, True)]
-        merge_repo = [(2, "Merge pull request #9 from x/y", *web, True),
-                      (2, "Merge pull request #8 from x/z", *web, True)]
+        rebase_repo = [(1, "fix: b%d" % i, *web, True) for i in range(5)]
+        squash_repo = [(1, "fix: b (#%d)" % i, *web, True) for i in range(5)]
+        merge_repo = [(2, "Merge pull request #%d from x/y" % i, *web, True) for i in range(5)]
         mixed = [(1, "fix: b (#9)", *web, True), (2, "Merge pull request #8", *web, True),
-                 (1, "docs: x", *web, True), (1, "feat: a (#7)", *web, True)]
-        direct_pushes = [(1, "fix: b", *me, False), (1, "feat: a", *me, False)]
-        unassociated_web = [(1, "Update README.md", *web, False), (1, "Apply suggestions", *web, False)]
+                 (1, "docs: x", *web, True), (1, "feat: a (#7)", *web, True), (1, "feat: c (#6)", *web, True)]
+        direct_pushes = [(1, "fix: b", *me, False)] * 8
+        unassociated_web = [(1, "Update README.md", *web, False), (1, "Apply suggestions", *web, False)] * 4
+        rewritten = [(1, "fix: b (#%d)" % i, *web, False) for i in range(19)] + \
+                    [(2, "Merge pull request #%d" % i, *web, False) for i in range(5)]
         cases = [(rebase_repo, "rebase", "history"), (squash_repo, "squash", "history"),
                  (merge_repo, "merge", "history"), (mixed, "squash", "history"),
-                 (direct_pushes, None, "indeterminate"), (unassociated_web, None, "indeterminate")]
+                 (direct_pushes, None, "indeterminate"), (unassociated_web, None, "indeterminate"),
+                 (rewritten, None, "indeterminate")]
         for commits, expect, basis in cases:
             with self.subTest(expect=expect, commits=commits[0][1]):
-                method, got_basis, _, _ = rules.merge_method(allowed, self._classified(commits))
+                method, got_basis, _, _ = rules.merge_method(self.ALL, self._classified(commits))
                 self.assertEqual((method, got_basis), (expect, basis))
 
     def test_classify_rebase(self):
@@ -393,7 +407,8 @@ class MergeMethodTest(unittest.TestCase):
         self.assertIsNone(rules.classify_commit(1, "feat: a", "GitHub", "other@example.invalid", True))
         self.assertIsNone(rules.classify_commit(1, "feat: a", "Dev", "noreply@github.com", True))
         self.assertEqual(rules.classify_commit(1, "feat: a (#3)", *web, True), "squash")
-        self.assertEqual(rules.classify_commit(2, "Merge", *web, False), "merge")
+        self.assertEqual(rules.classify_commit(2, "Merge", *web, True), "merge")
+        self.assertIsNone(rules.classify_commit(2, "Merge", *web, False))
 
     def test_first_parent_chain(self):
         def node(oid, *parents):
@@ -407,9 +422,20 @@ class MergeMethodTest(unittest.TestCase):
         loop = [node("a", "b"), node("b", "a")]
         self.assertEqual([n["oid"] for n in rules.first_parent_chain("a", loop)], ["a", "b"])
 
+    def test_chain_truncated(self):
+        def node(oid, *parents):
+            return {"oid": oid, "parents": {"totalCount": len(parents), "nodes": [{"oid": p} for p in parents]}}
+        full = [node("c2", "c1"), node("c1", "r"), node("r")]
+        self.assertFalse(rules.chain_truncated("c2", full, rules.first_parent_chain("c2", full)))  # root
+        cut = [node("c2", "c1"), node("c1", "outside")]
+        self.assertTrue(rules.chain_truncated("c2", cut, rules.first_parent_chain("c2", cut)))
+        self.assertFalse(rules.chain_truncated("c2", cut, rules.first_parent_chain("c2", cut, limit=2), limit=2))
+        self.assertTrue(rules.chain_truncated("x", cut, []))
+        self.assertFalse(rules.chain_truncated(None, cut, []))
+
     def test_disallowed_history_ignored(self):
         method, basis, _, _ = rules.merge_method({"squash": True, "merge": False, "rebase": True},
-                                                 ["merge", "merge", "squash"])
+                                                 ["merge", "merge", "squash"] * 5)
         self.assertEqual((method, basis), ("squash", "history"))
 
 

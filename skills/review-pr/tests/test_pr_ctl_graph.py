@@ -76,7 +76,8 @@ class MergeOrderTest(unittest.TestCase):
         self.assertEqual(result["cycles"], [[1, 2, 3]])
         self.assertEqual(result["blocked_by_cycle"], [4, 6])
         self.assertEqual(result["order"], [5])
-        self.assertEqual(ids(result["findings"]), ["INV-CYCLE-001", "INV-CYCLE-002", "INV-CYCLE-002"])
+        self.assertEqual(ids(result["findings"]),
+                         ["INV-DELETE-001", "INV-CYCLE-001", "INV-CYCLE-002", "INV-CYCLE-002"])
 
     def test_base_branch_cycle(self):
         prs = [pr(1, "a", base="b"), pr(2, "b", base="a")]
@@ -138,6 +139,28 @@ class MergeOrderTest(unittest.TestCase):
         result = graph.merge_order(prs, "main")
         self.assertEqual(result["retarget"], {11: {"after_merge_of": 10, "new_base": "develop"}})
         self.assertEqual(result["order"], [10, 11])
+
+    def test_deleting_a_base_branch_needs_the_user(self):
+        # develop -> main (#10) and f1 -> develop (#11): merging #10 with --delete-branch
+        # would delete develop and move #11 to main.
+        prs = [pr(10, "develop"), pr(11, "f1", base="develop")]
+        result = graph.merge_order(prs, "main")
+        deletes = [f for f in result["findings"] if f["id"] == "INV-DELETE-001"]
+        self.assertEqual([(f["pr"], f["dependants"], f["severity"]) for f in deletes], [(10, [11], "warning")])
+        self.assertNotIn("develop", deletes[0]["message"])
+
+    def test_no_delete_warning_without_dependants(self):
+        result = graph.merge_order([pr(10, "develop"), pr(12, "x")], "main")
+        self.assertNotIn("INV-DELETE-001", ids(result["findings"]))
+
+    def test_transitive_stack_retargets_to_where_github_moves_it(self):
+        # c -> b -> a -> main: #2 lands on main after #1, so #3 lands on main after #2.
+        prs = [pr(1, "a"), pr(2, "b", base="a"), pr(3, "c", base="b")]
+        result = graph.merge_order(prs, "main")
+        self.assertEqual(result["order"], [1, 2, 3])
+        self.assertEqual(result["retarget"], {2: {"after_merge_of": 1, "new_base": "main"},
+                                              3: {"after_merge_of": 2, "new_base": "main"}})
+        self.assertEqual([f["pr"] for f in result["findings"] if f["id"] == "INV-DELETE-001"], [1, 2])
 
     def test_several_providers_warn(self):
         prs = [pr(1, "shared"), pr(2, "shared", base="release"), pr(3, "x", base="shared")]

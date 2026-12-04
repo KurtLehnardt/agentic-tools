@@ -138,6 +138,33 @@ def merge_order(prs, default_branch, extra_depends=(), complete=True):
                                "PR targets a branch that is neither the default branch nor the head of an "
                                "open PR.", pr=n))
 
+    # A stack c -> b -> a -> main lands on main: when b merges it has already
+    # moved to a's base, so a dependant moves to the provider's final base.
+    def final_base(provider, start):
+        seen = {start}
+        current = provider
+        while current in retarget and current not in seen:
+            seen.add(current)
+            current = retarget[current]["after_merge_of"]
+        # A cycle (current already seen) falls back to the direct provider's base.
+        return by_number[current].get("base") if current not in seen else by_number[provider].get("base")
+
+    resolved = {n: final_base(move["after_merge_of"], n) for n, move in retarget.items()}
+    for n, base in resolved.items():
+        retarget[n]["new_base"] = base
+
+    # Deleting a provider's head branch moves every PR based on it. Never do that silently.
+    dependants = {}
+    for n in numbers:
+        for b, kind in edges[n].items():
+            if kind == "base":
+                dependants.setdefault(b, []).append(n)
+    for b in sorted(dependants):
+        out.append(finding("INV-DELETE-001", "warning",
+                           "Other open PRs are based on this PR's head branch. Do not merge it with "
+                           "--delete-branch without asking the user: deleting the branch moves those PRs "
+                           "to this PR's base.", pr=b, dependants=sorted(dependants[b])))
+
     declared = [(n, d) for n in numbers for d in by_number[n].get("declared", [])]
     for a, b in list(declared) + list(extra_depends):
         if a not in open_set:
