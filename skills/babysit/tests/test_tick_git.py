@@ -2,7 +2,8 @@
 
 Each test builds a throwaway repository with a main checkout, a build state dir
 (.claude/build with config.json and tasks/tNN.json), and worker worktrees on
-build/tNN-* branches, then runs the CLI in-process with a fixed --now.
+build/tNN-* branches, then runs the CLI in-process with the clock fixed (the
+--now flag is a dry run, so the tests replace the clock instead).
 """
 
 import contextlib
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 
@@ -22,22 +24,25 @@ SCRIPTS = os.path.normpath(os.path.join(HERE, "..", "scripts"))
 ENTRY = os.path.join(SCRIPTS, "babysit")
 sys.path.insert(0, SCRIPTS)
 
-from babysit_ctl import cli  # noqa: E402
+from babysit_ctl import cli, gitstate, tick as tick_mod  # noqa: E402
 
 T = 1_800_000_000  # 2027-01-15T08:00:00Z
 MIN = 60
 
-GIT_ENV = dict(
-    os.environ,
+GIT_ENV = {k: v for k, v in os.environ.items() if k not in gitstate.GIT_REDIRECT_VARS}
+GIT_ENV.update(
     GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.invalid",
     GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.invalid",
     GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
 )
 
 
-def run_cli(*argv):
+def run_cli(*argv, now=None):
+    """Run the CLI in-process; ``now`` fixes the clock without making it a dry run."""
     out, err = io.StringIO(), io.StringIO()
-    code = cli.main(list(argv), stdout=out, stderr=err)
+    clock = mock.patch.object(cli, "_clock", return_value=float(now)) if now is not None else contextlib.nullcontext()
+    with clock:
+        code = cli.main(list(argv), stdout=out, stderr=err)
     return code, out.getvalue(), err.getvalue()
 
 
@@ -92,8 +97,15 @@ class GitRepoCase(unittest.TestCase):
         self.dump(os.path.join(self.state, "tasks", task_id + ".json"), doc)
 
     def tick(self, now, *extra):
-        code, out, err = run_cli("tick", "--state-dir", self.state, "--json", "--now", str(now), *extra)
+        code, out, err = run_cli("tick", "--state-dir", self.state, "--json", *extra, now=now)
         return code, (json.loads(out) if out else None), err
+
+    def stalled_worker(self, name="t01-x", task_id="t01"):
+        wt = self.worktree(name)
+        self.manifest(task_id, complexity="L", owned_files=["a.ts"])
+        self.write(wt, "a.ts", "x\n")
+        self.commit(wt, "feat(%s): step 1" % task_id, T - 12 * MIN)
+        return wt
 
     def worker(self, result, task_id):
         (w,) = [w for w in result["workers"] if w["task_id"] == task_id]
@@ -131,7 +143,7 @@ class StalledIdempotenceTest(GitRepoCase):
         os.utime(nudge_path, (1000, 1000))
 
         # Same worker state five minutes later: identical nudge, file untouched.
-        code, out, err = run_cli("tick", "--state-dir", self.state, "--now", str(T + 5 * MIN))
+        code, out, err = run_cli("tick", "--state-dir", self.state, now=T + 5 * MIN)
         self.assertEqual(code, 0, err)
         self.assertIn("Tick 2/24 (max 2h)", out)
         self.assertIn("NUDGES UNCHANGED: 1", out)
@@ -170,11 +182,11 @@ class ScopeDriftRecoveryTest(GitRepoCase):
         os.remove(os.path.join(wt, "src", "auth", "login.ts"))
         self.write(wt, "src/api.ts", "y\n")
         self.commit(wt, "feat(t02): step 2", T + 4 * MIN)
-        code, out, err = run_cli("tick", "--state-dir", self.state, "--now", str(T + 5 * MIN))
+        code, out, err = run_cli("tick", "--state-dir", self.state, now=T + 5 * MIN)
         self.assertEqual(code, 0, err)
         self.assertFalse(os.path.exists(os.path.join(wt, "NUDGE.md")))
         self.assertIn("STALE NUDGES REMOVED: 1", out)
-        self.assertIn(".claude/worktrees/t02-api/NUDGE.md (worker recovered)", out)
+        self.assertIn("Stale nudge removed: .claude/worktrees/t02-api/NUDGE.md (worker recovered)", out)
         self.assertIn("2/2 steps", out)
         self.assertIn("COMPLETE", out)
 
@@ -265,7 +277,7 @@ class AutoStopTest(GitRepoCase):
         code, result, _ = self.tick(T)
         self.assertEqual(code, 3)
         self.assertEqual(result["auto_stop"]["reason"], "no_workers")
-        code, out, _ = run_cli("tick", "--state-dir", self.state, "--now", str(T))
+        code, out, _ = run_cli("tick", "--state-dir", self.state, now=T + MIN)
         self.assertEqual(code, 3)
         self.assertIn("No active workers. Babysit exiting.", out)
 
@@ -284,7 +296,7 @@ class AutoStopTest(GitRepoCase):
         self.dump(os.path.join(self.state, "babysit.json"),
                   {"schema": "babysit/state/v1", "session_started_at": T - 115 * MIN, "tick": 23,
                    "last_tick_at": T - 5 * MIN})
-        code, out, err = run_cli("tick", "--state-dir", self.state, "--now", str(T))
+        code, out, err = run_cli("tick", "--state-dir", self.state, now=T)
         self.assertEqual(code, 3, err)
         self.assertIn("Tick 24/24", out)
         self.assertIn("Babysit auto-stopped after 2 hours.", out)
@@ -292,18 +304,55 @@ class AutoStopTest(GitRepoCase):
         self.assertIn("NUDGES WRITTEN: 1", out)
         self.assertTrue(os.path.exists(os.path.join(wt, "NUDGE.md")))
 
+        self.assertNotIn("re-start", out)
+        with open(os.path.join(self.state, "babysit.json")) as handle:
+            self.assertEqual(json.load(handle)["ended"], "hard_limit")
+
+        # The session ended, so the next tick starts a new one without --reset.
         code, result, _ = self.tick(T + 5 * MIN)
-        self.assertEqual((code, result["tick"], result["auto_stop"]["reason"]), (3, 25, "hard_limit"))
+        self.assertEqual((code, result["tick"], result["new_session"], result["auto_stop"]), (0, 1, "ended", None))
 
         code, result, _ = self.tick(T + 10 * MIN, "--reset")
-        self.assertEqual((code, result["tick"], result["auto_stop"]), (0, 1, None))
+        self.assertEqual((code, result["tick"], result["new_session"]), (0, 1, "reset"))
 
     def test_two_hours_elapsed_stops_before_tick_24(self):
         self.worktree("t11-x")
         self.manifest("t11")
-        self.tick(T)
-        code, result, _ = self.tick(T + 120 * MIN)
-        self.assertEqual((code, result["tick"], result["auto_stop"]["reason"]), (3, 2, "hard_limit"))
+        for i in range(9):  # every 14 minutes: within the 15-minute session gap
+            code, result, _ = self.tick(T + i * 14 * MIN)
+            self.assertEqual((code, result["tick"]), (0, i + 1))
+        code, result, _ = self.tick(T + 9 * 14 * MIN)
+        self.assertEqual((code, result["tick"], result["auto_stop"]["reason"]), (3, 10, "hard_limit"))
+
+    def test_forty_ticks_over_200_minutes(self):
+        self.worktree("t14-x")
+        self.manifest("t14")
+        codes = [self.tick(T + i * 5 * MIN)[0] for i in range(40)]
+        self.assertEqual(codes, [0] * 23 + [3] + [0] * 16)
+        with open(os.path.join(self.state, "babysit.json")) as handle:
+            saved = json.load(handle)
+        self.assertEqual((saved["tick"], saved["session_started_at"]), (16, T + 24 * 5 * MIN))
+
+    def test_stale_state_from_an_earlier_build_starts_a_new_session(self):
+        self.worktree("t15-x")
+        self.manifest("t15")
+        self.dump(os.path.join(self.state, "babysit.json"),
+                  {"schema": "babysit/state/v1", "session_started_at": T - 3 * 86400, "tick": 20,
+                   "last_tick_at": T - 3 * 86400 + 100 * MIN, "ended": None})
+        code, result, _ = self.tick(T)
+        self.assertEqual((code, result["tick"], result["new_session"]), (0, 1, "gap"))
+
+    def test_auto_stop_wins_over_model_outcomes(self):
+        self.worktree("t16-x")  # no manifest: UNKNOWN_ASSIGNMENT
+        self.dump(os.path.join(self.state, "babysit.json"),
+                  {"schema": "babysit/state/v1", "session_started_at": T - 115 * MIN, "tick": 23,
+                   "last_tick_at": T - 5 * MIN})
+        code, result, _ = self.tick(T)
+        self.assertEqual(code, 3)
+        self.assertEqual([d["id"] for d in result["llm_required"]], ["BS-UNKNOWN-ASSIGNMENT"])
+        self.assertEqual(tick_mod.exit_code({"auto_stop": {"reason": "x"}, "llm_required": [{}]}), 3)
+        self.assertEqual(tick_mod.exit_code({"auto_stop": None, "llm_required": [{}]}), 1)
+        self.assertEqual(tick_mod.exit_code({"auto_stop": None, "llm_required": []}), 0)
 
 
 class BadInputTest(GitRepoCase):
@@ -323,7 +372,7 @@ class BadInputTest(GitRepoCase):
         path = os.path.join(self.state, "babysit.json")
         with open(path, "w") as handle:
             handle.write("{oops")
-        code, out, err = run_cli("tick", "--state-dir", self.state, "--json", "--now", str(T))
+        code, out, err = run_cli("tick", "--state-dir", self.state, "--json", now=T)
         self.assertEqual((code, out), (2, ""))
         self.assertIn("--reset", err)
         self.assertEqual(self.read(path), "{oops")
@@ -346,23 +395,144 @@ class BadInputTest(GitRepoCase):
         self.assertEqual(run_cli("tick")[0], 2)
         self.assertEqual(run_cli()[0], 2)
 
-    def test_iso_now_is_accepted(self):
-        self.worktree("t12-x")
-        self.manifest("t12")
-        code, result, _ = self.tick("2027-01-15T08:00:00Z")
-        self.assertEqual((code, result["now"]), (0, "2027-01-15T08:00:00Z"))
+    def test_now_is_a_dry_run(self):
+        wt = self.stalled_worker("t12-x", "t12")
+        code, out, err = run_cli("tick", "--state-dir", self.state, "--json", "--now", "2027-01-15T08:00:00Z")
+        result = json.loads(out)
+        self.assertEqual((code, result["now"], result["dry_run"]), (0, "2027-01-15T08:00:00Z", True))
+        self.assertEqual(self.worker(result, "t12")["nudge"]["action"], "write")
+        self.assertFalse(os.path.exists(os.path.join(wt, "NUDGE.md")))
+        self.assertFalse(os.path.exists(os.path.join(self.state, "babysit.json")))
+        code, out, _ = run_cli("tick", "--state-dir", self.state, "--dry-run", now=T)
+        self.assertIn("DRY RUN", out)
+        self.assertFalse(os.path.exists(os.path.join(wt, "NUDGE.md")))
 
 
 class EntryPointTest(GitRepoCase):
     def test_entry_script_runs_and_leaves_no_bytecode(self):
         self.worktree("t13-x")
         self.manifest("t13")
-        proc = subprocess.run([sys.executable, ENTRY, "tick", "--state-dir", self.state, "--json",
-                               "--now", str(T)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc = subprocess.run([sys.executable, ENTRY, "tick", "--state-dir", self.state, "--json"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["workers"][0]["task_id"], "t13")
         for root, dirs, _ in os.walk(SCRIPTS):
             self.assertNotIn("__pycache__", dirs, root)
+
+
+class HardeningTest(GitRepoCase):
+    def test_symlinked_tmp_in_a_worktree_is_not_followed(self):
+        wt = self.stalled_worker()
+        victim = os.path.join(self.tmp, "victim.txt")
+        with open(victim, "w") as handle:
+            handle.write("precious\n")
+        os.symlink(victim, os.path.join(wt, ".NUDGE.md.tmp"))
+        code, result, err = self.tick(T)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.read(victim), "precious\n")
+        self.assertIn("## Status: STALLED", self.read(os.path.join(wt, "NUDGE.md")))
+        self.assertFalse(os.path.lexists(os.path.join(wt, ".NUDGE.md.tmp")))
+
+    def test_nudge_fifo_is_not_read_and_does_not_hang(self):
+        wt = self.stalled_worker()
+        os.mkfifo(os.path.join(wt, "NUDGE.md"))
+        code, result, err = self.tick(T)
+        self.assertEqual(code, 0, err)
+        w = self.worker(result, "t01")
+        self.assertIn("NUDGE.md is not a regular file", w["notes"])
+        self.assertEqual(w["nudge"]["action"], "write")
+        self.assertIn("## Status: STALLED", self.read(os.path.join(wt, "NUDGE.md")))
+
+    def test_nudge_symlink_to_dev_zero_is_not_read(self):
+        wt = self.stalled_worker()
+        os.symlink("/dev/zero", os.path.join(wt, "NUDGE.md"))
+        code, result, err = self.tick(T)
+        self.assertEqual(code, 0, err)
+        self.assertFalse(os.path.islink(os.path.join(wt, "NUDGE.md")))
+
+    def test_nudge_directory_is_an_error_not_a_crash(self):
+        wt = self.stalled_worker()
+        os.mkdir(os.path.join(wt, "NUDGE.md"))
+        healthy = self.worktree("t02-ok")
+        self.manifest("t02", owned_files=["b.ts"])
+        self.write(healthy, "b.ts", "x\n")
+        self.commit(healthy, "feat(t02): step 1", T - MIN)
+        code, result, err = self.tick(T)
+        self.assertEqual(code, 1, err)
+        w = self.worker(result, "t01")
+        self.assertEqual((w["nudge"]["action"], w["nudge"]["log"]), ("error", None))
+        (det,) = result["llm_required"]
+        self.assertEqual(det["id"], "BS-NUDGE-ERROR")
+        self.assertEqual((result["summary"]["nudges_written"], result["summary"]["nudge_errors"]), (0, 1))
+        self.assertEqual(self.worker(result, "t02")["status"], "healthy")
+        with open(os.path.join(self.state, "babysit.json")) as handle:
+            self.assertEqual(json.load(handle)["tick"], 1)
+
+    def test_vanished_worktree_is_not_counted_as_written(self):
+        self.stalled_worker()
+
+        def vanish(plan):
+            plan.action = "worktree_missing"
+            return plan
+
+        with mock.patch.object(tick_mod.nudge, "apply_plan", side_effect=vanish):
+            code, result, _ = self.tick(T)
+        w = self.worker(result, "t01")
+        self.assertEqual((w["nudge"]["action"], w["nudge"]["log"]), ("worktree_missing", None))
+        self.assertEqual(result["summary"]["nudges_written"], 0)
+
+    def test_manifest_branch_must_match_the_worktree(self):
+        wt = self.worktree("t17-x")
+        self.manifest("t17", branch="build/t17-other")
+        code, result, _ = self.tick(T)
+        self.assertEqual(code, 1)
+        self.assertIn("names branch 'build/t17-other'", result["llm_required"][0]["message"])
+        self.assertFalse(os.path.exists(os.path.join(wt, "NUDGE.md")))
+
+    def test_gitdir_pointing_outside_the_repository_is_refused(self):
+        wt = self.stalled_worker()
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(elsewhere)
+        with open(os.path.join(wt, ".git"), "w") as handle:
+            handle.write("gitdir: %s\n" % elsewhere)
+        # git still lists the worktree from the repository's side.
+        code, result, _ = self.tick(T)
+        self.assertEqual(code, 1)
+        self.assertIn("points outside this repository", result["llm_required"][0]["message"])
+        self.assertFalse(os.path.exists(os.path.join(wt, "NUDGE.md")))
+
+    def test_main_checkout_on_a_worker_branch_is_not_a_worker(self):
+        self.git(self.repo, "checkout", "-q", "-b", "build/t99-main")
+        code, result, _ = self.tick(T)
+        self.assertEqual((code, result["workers"]), (3, []))
+
+    def test_git_dir_in_the_environment_is_ignored(self):
+        self.stalled_worker()
+        with mock.patch.dict(os.environ, {"GIT_DIR": os.path.join(self.tmp, "nope"),
+                                          "GIT_WORK_TREE": self.tmp, "GIT_INDEX_FILE": "/nonexistent"}):
+            code, result, err = self.tick(T)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.worker(result, "t01")["problems"], ["BS-STALLED"])
+
+    def test_control_plane_is_always_ignored(self):
+        self.assertEqual(gitstate.load_config(self.state), ("main", ("*.lock", ".claude/**")))
+        os.remove(os.path.join(self.state, "config.json"))
+        self.assertEqual(gitstate.load_config(self.state), ("origin/main", (".claude/**",)))
+        self.dump(os.path.join(self.state, "config.json"), {"base_ref": "--output=/tmp/x"})
+        with self.assertRaises(ValueError):
+            gitstate.load_config(self.state)
+
+    def test_two_ticks_at_once_do_not_corrupt_the_state(self):
+        self.stalled_worker()
+        cmd = [sys.executable, ENTRY, "tick", "--state-dir", self.state, "--json"]
+        procs = [subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(2)]
+        outs = [p.communicate(timeout=60) for p in procs]
+        self.assertEqual([p.returncode for p in procs], [0, 0], [o[1] for o in outs])
+        self.assertEqual(sorted(json.loads(o[0])["tick"] for o in outs), [1, 2])
+        with open(os.path.join(self.state, "babysit.json")) as handle:
+            self.assertEqual(json.load(handle)["tick"], 2)
+        leftovers = [n for n in os.listdir(self.state) if n.endswith(".tmp")]
+        self.assertEqual(leftovers, [])
 
 
 if __name__ == "__main__":

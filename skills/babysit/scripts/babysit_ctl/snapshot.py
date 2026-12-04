@@ -64,7 +64,9 @@ class WorkerSnapshot:
     task's commits (diff base .. HEAD). ``committed_files`` are the files changed
     in that range; ``uncommitted_files`` are staged, unstaged, and untracked files.
     ``created_at`` is when the worktree was created (epoch seconds) or None if it
-    is not known. ``existing_nudge`` is the current NUDGE.md text, if any.
+    is not known. ``existing_nudge`` is the current NUDGE.md text, if it is a
+    regular file; ``nudge_issue`` says why an existing NUDGE.md was not read
+    (a directory, FIFO, symlink, or a file too large).
 
     ``assignment_error`` is set when the assignment cannot be determined (no or
     invalid manifest, or a diff base that does not resolve); ``manifest`` is then
@@ -83,6 +85,7 @@ class WorkerSnapshot:
     uncommitted_files: List[str] = field(default_factory=list)
     scope_ignore: Tuple[str, ...] = CONTROL_PLANE_IGNORE
     existing_nudge: Optional[str] = None
+    nudge_issue: Optional[str] = None
 
 
 def task_id_for_branch(branch):
@@ -129,8 +132,9 @@ def parse_manifest(doc, expected_task_id):
     if steps is not None:
         steps = _string_list(doc, "steps")
     diff_base = doc.get("diff_base")
-    if diff_base is not None and (not isinstance(diff_base, str) or not diff_base.strip()):
-        raise ManifestError("diff_base must be null or a non-empty string")
+    if diff_base is not None and (not isinstance(diff_base, str) or not diff_base.strip()
+                                  or diff_base.startswith("-")):
+        raise ManifestError("diff_base must be null or a non-empty string that does not start with '-'")
     branch = doc.get("branch")
     if branch is not None and not isinstance(branch, str):
         raise ManifestError("branch must be a string")
@@ -147,10 +151,11 @@ def parse_manifest(doc, expected_task_id):
 
 
 def glob_to_re(pattern):
-    """Translate a scope_ignore glob exactly as gate-check.sh does.
+    """Translate a scope_ignore glob the same way gate-check.sh does.
 
     ``**`` matches across directories, ``*`` and ``?`` stay within one path
-    segment, and the pattern is anchored to the full repository-relative path.
+    segment, and the pattern is anchored at both ends. A copy of the function in
+    skills/build/scripts/gate-check.sh; test_rules.py checks that they agree.
     """
     i, n, out = 0, len(pattern), ["^"]
     while i < n:
@@ -173,4 +178,10 @@ def glob_to_re(pattern):
 
 
 def matches_any(path, patterns):
-    return any(glob_to_re(p).match(path) for p in patterns)
+    """True when any pattern matches the full path or its basename, as in gate-check.sh."""
+    base = posixpath.basename(path)
+    for pattern in patterns:
+        regex = glob_to_re(pattern)
+        if regex.match(path) or regex.match(base):
+            return True
+    return False

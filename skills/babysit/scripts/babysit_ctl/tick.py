@@ -2,8 +2,8 @@
 
 ``evaluate`` is pure: it turns snapshots, the tick state, and the time into the
 assessments, nudge plans, and the babysit/tick/v1 result. ``run`` wraps it with
-the I/O (state file, git adapter, NUDGE.md writes). ``render_text`` prints the
-console report.
+the I/O (tick lock, state file, git adapter, NUDGE.md writes). ``render_text``
+prints the console report.
 """
 
 import os
@@ -21,7 +21,8 @@ EXIT_AUTO_STOP = 3
 
 NO_WORKERS_MESSAGE = "No active workers. Babysit exiting."
 HARD_LIMIT_MESSAGE = ("Babysit auto-stopped after 2 hours. If workers are still running, check them "
-                      "manually with /status or re-start with /loop 5m /babysit.")
+                      "manually with /status. Starting /loop 5m /babysit again begins a new 2-hour session.")
+WRITTEN_ACTIONS = ("write", "overwrite")
 
 
 class InputError(ValueError):
@@ -36,45 +37,68 @@ def _display_path(path, repo):
     return path if rel.startswith("..") else rel
 
 
-def _detection_json(detection, snap):
+def _detection_json(rule_id, message, snap, data=None, metrics=None):
     return {
-        "id": detection.rule_id,
-        "key": "%s:%s" % (detection.rule_id, snap.branch),
-        "problem": detection.problem,
+        "id": rule_id,
+        "key": "%s:%s" % (rule_id, snap.branch),
+        "problem": rules.RULES[rule_id],
         "task_id": snap.task_id,
         "branch": snap.branch,
         "worktree": snap.worktree,
-        "llm_required": detection.llm_required,
-        "message": detection.message,
-        "data": detection.data,
-        "metrics": detection.metrics,
+        "llm_required": rule_id in rules.LLM_RULES,
+        "message": message,
+        "data": data or {},
+        "metrics": metrics or {},
     }
 
 
-def _nudge_log(plan, task_id, repo):
-    path = _display_path(plan.path, repo)
-    if plan.action == "overwrite" and plan.previous_status and plan.previous_status != plan.status:
-        return "Overwrote previous %s nudge with %s nudge for %s" % (plan.previous_status, plan.status, task_id)
-    if plan.action == "overwrite":
-        return "Updated %s nudge for %s" % (plan.status, task_id)
-    if plan.action == "write":
-        return "Wrote %s nudge for %s" % (plan.status, task_id)
-    if plan.action == "delete":
-        return "Stale nudge removed: %s (worker recovered)" % path
+def nudge_log(action, status, previous_status, path, task_id, repo):
+    """The report line for a nudge action that actually happened, or None."""
+    if action == "overwrite" and previous_status and previous_status != status:
+        return "Overwrote previous %s nudge with %s nudge for %s" % (previous_status, status, task_id)
+    if action == "overwrite":
+        return "Updated %s nudge for %s" % (status, task_id)
+    if action == "write":
+        return "Wrote %s nudge for %s" % (status, task_id)
+    if action == "delete":
+        return "Stale nudge removed: %s (worker recovered)" % _display_path(path, repo)
     return None
+
+
+def summarize(result):
+    """(Re)compute result["summary"] from the workers and detections."""
+    workers, detections = result["workers"], result["detections"]
+    known = [w for w in workers if w["steps_total"] is not None]
+    result["summary"] = {
+        "workers": len(workers),
+        "healthy": sum(1 for w in workers if w["status"] == "healthy"),
+        "complete": sum(1 for w in workers if w["status"] == "complete"),
+        "flagged": sum(1 for w in workers if w["status"] == "flagged"),
+        "unknown_assignment": sum(1 for w in workers if w["status"] == "unknown_assignment"),
+        "blockers": sum(1 for d in detections if d["id"] == "BS-BLOCKED"),
+        "nudges_written": sum(1 for w in workers if w["nudge"]["action"] in WRITTEN_ACTIONS),
+        "nudges_unchanged": sum(1 for w in workers if w["nudge"]["action"] == "unchanged"),
+        "nudges_removed": sum(1 for w in workers if w["nudge"]["action"] == "delete"),
+        "nudge_errors": sum(1 for w in workers if w["nudge"]["action"] == "error"),
+        "steps_completed": sum(w["steps_completed"] for w in known),
+        "steps_total": sum(w["steps_total"] for w in known),
+    }
+    result["llm_required"] = [d for d in detections if d["llm_required"]]
+    return result
 
 
 def evaluate(snapshots, tick, now, repo):
     """Assess every worker and plan its nudge. Pure. Returns (assessments, plans, result)."""
     assessments = [rules.assess(s, now) for s in snapshots]
     plans = [nudge.plan_nudge(a, now) for a in assessments]
-    workers, detections, llm_required = [], [], []
+    workers, detections = [], []
     for a, plan in zip(assessments, plans):
         snap = a.snapshot
-        dets = [_detection_json(d, snap) for d in a.detections]
-        detections.extend(dets)
-        llm_required.extend(d for d in dets if d["llm_required"])
+        detections.extend(_detection_json(d.rule_id, d.message, snap, d.data, d.metrics) for d in a.detections)
         manifest = snap.manifest
+        notes = list(a.notes)
+        if snap.nudge_issue:
+            notes.append(snap.nudge_issue)
         workers.append({
             "task_id": snap.task_id,
             "branch": snap.branch,
@@ -89,52 +113,41 @@ def evaluate(snapshots, tick, now, repo):
                                         if a.last_commit_at is not None else None),
             "uncommitted": a.uncommitted,
             "problems": [d.rule_id for d in a.detections],
+            "notes": notes,
             "nudge": {
                 "action": plan.action,
                 "path": plan.path,
                 "status": plan.status,
                 "previous_status": plan.previous_status,
                 "fingerprint": plan.fingerprint,
-                "log": _nudge_log(plan, snap.task_id, repo),
+                "log": nudge_log(plan.action, plan.status, plan.previous_status, plan.path, snap.task_id, repo),
             },
         })
 
-    limit = tick_state.limit_reached(tick, now)
     if not snapshots:
         auto_stop = {"reason": "no_workers", "message": NO_WORKERS_MESSAGE}
-    elif limit:
+    elif tick_state.limit_reached(tick, now):
         auto_stop = {"reason": "hard_limit", "message": HARD_LIMIT_MESSAGE}
     else:
         auto_stop = None
 
-    known = [a for a in assessments if a.snapshot.manifest is not None and a.steps_total is not None]
     result = {
         "schema": SCHEMA,
         "now": nudge.iso(now),
+        "dry_run": False,
         "tick": tick["tick"],
         "max_ticks": tick_state.MAX_TICKS,
         "max_minutes": tick_state.MAX_MINUTES,
         "session_started_at": nudge.iso(tick["session_started_at"]),
+        "new_session": tick.get("new_session"),
         "elapsed_minutes": round((now - tick["session_started_at"]) / 60.0, 1),
         "auto_stop": auto_stop,
         "workers": workers,
         "detections": detections,
-        "llm_required": llm_required,
-        "summary": {
-            "workers": len(workers),
-            "healthy": sum(1 for w in workers if w["status"] == "healthy"),
-            "complete": sum(1 for w in workers if w["status"] == "complete"),
-            "flagged": sum(1 for w in workers if w["status"] == "flagged"),
-            "unknown_assignment": sum(1 for w in workers if w["status"] == "unknown_assignment"),
-            "blockers": sum(1 for d in detections if d["id"] == "BS-BLOCKED"),
-            "nudges_written": sum(1 for p in plans if p.action in ("write", "overwrite")),
-            "nudges_unchanged": sum(1 for p in plans if p.action == "unchanged"),
-            "nudges_removed": sum(1 for p in plans if p.action == "delete"),
-            "steps_completed": sum(len(a.steps_completed) for a in known),
-            "steps_total": sum(a.steps_total for a in known),
-        },
+        "llm_required": [],
+        "summary": {},
     }
-    return assessments, plans, result
+    return assessments, plans, summarize(result)
 
 
 def exit_code(result):
@@ -147,20 +160,43 @@ def exit_code(result):
 
 def collect_snapshots(state_dir, repo):
     base_ref, scope_ignore = gitstate.load_config(state_dir)
+    repo_common = gitstate.common_dir(repo)
     snapshots = []
     for branch, task_id, path in gitstate.discover_workers(repo):
         try:
-            snapshots.append(gitstate.snapshot_worker(state_dir, branch, task_id, path, base_ref, scope_ignore))
-        except gitstate.GitError as exc:
+            snapshots.append(gitstate.snapshot_worker(state_dir, branch, task_id, path, base_ref,
+                                                      scope_ignore, repo_common))
+        except (gitstate.GitError, OSError) as exc:
             if not os.path.isdir(path):
                 continue  # removed between discovery and inspection
+            kind = "git error" if isinstance(exc, gitstate.GitError) else "I/O error"
             snapshots.append(WorkerSnapshot(branch=branch, task_id=task_id, worktree=path,
-                                            assignment_error="git error: %s" % exc))
+                                            assignment_error="%s: %s" % (kind, exc)))
     return snapshots
 
 
-def run(state_dir, now, repo=None, reset=False):
-    """Run one tick with I/O. Returns (result, exit_code). Raises InputError."""
+def _apply(plans, snapshots, result, repo):
+    """Carry out the nudge plans. A failure on one worker never aborts the tick."""
+    for plan, snap, worker in zip(plans, snapshots, result["workers"]):
+        try:
+            nudge.apply_plan(plan)
+        except OSError as exc:
+            plan.action = "error"
+            result["detections"].append(_detection_json(
+                "BS-NUDGE-ERROR", "Could not update %s: %s." % (plan.path, exc), snap,
+                data={"path": plan.path, "error": str(exc)}))
+        worker["nudge"]["action"] = plan.action
+        worker["nudge"]["log"] = nudge_log(plan.action, plan.status, plan.previous_status, plan.path,
+                                           snap.task_id, repo)
+    summarize(result)
+
+
+def run(state_dir, now, repo=None, reset=False, dry_run=False):
+    """Run one tick with I/O. Returns (result, exit_code). Raises InputError.
+
+    With ``dry_run`` nothing is written: no NUDGE.md change, no state file, and
+    the result shows what the tick would do.
+    """
     if not os.path.isdir(state_dir):
         raise InputError("state dir %s does not exist or is not a directory" % state_dir)
     state_dir = os.path.abspath(state_dir)
@@ -169,19 +205,30 @@ def run(state_dir, now, repo=None, reset=False):
     except gitstate.GitError as exc:
         raise InputError("cannot find the git repository: %s" % exc)
     state_path = os.path.join(state_dir, tick_state.STATE_FILE)
-    try:
-        previous = None if reset else tick_state.load(state_path)
-        snapshots = collect_snapshots(state_dir, repo)
-    except (tick_state.StateError, ValueError) as exc:
-        raise InputError(str(exc))
-    tick = tick_state.advance(previous, now, reset=reset)
-    _, plans, result = evaluate(snapshots, tick, now, repo)
-    for plan, worker in zip(plans, result["workers"]):
-        nudge.apply_plan(plan)
-        worker["nudge"]["action"] = plan.action
-    tick_state.save(state_path, tick)
-    result["repo"] = repo
-    result["state_file"] = state_path
+
+    def tick_once():
+        try:
+            previous = None if reset else tick_state.load(state_path)
+            snapshots = collect_snapshots(state_dir, repo)
+        except (tick_state.StateError, gitstate.GitError, ValueError) as exc:
+            raise InputError(str(exc))
+        tick = tick_state.advance(previous, now, reset=reset)
+        _, plans, result = evaluate(snapshots, tick, now, repo)
+        if dry_run:
+            result["dry_run"] = True
+        else:
+            _apply(plans, snapshots, result, repo)
+            tick["ended"] = result["auto_stop"]["reason"] if result["auto_stop"] else None
+            tick_state.save(state_path, tick)
+        result["repo"] = repo
+        result["state_file"] = state_path
+        return result
+
+    if dry_run:
+        result = tick_once()
+    else:
+        with tick_state.tick_lock(state_dir):
+            result = tick_once()
     return result, exit_code(result)
 
 
@@ -196,7 +243,8 @@ def render_text(result):
     lines = [
         "╔" + "═" * width + "╗",
         "║" + ("BABYSIT CHECK — %s" % result["now"]).center(width) + "║",
-        "║" + ("Tick %d/%d (max %dh)" % (result["tick"], result["max_ticks"], result["max_minutes"] // 60)).center(width) + "║",
+        "║" + ("Tick %d/%d (max %dh)%s" % (result["tick"], result["max_ticks"], result["max_minutes"] // 60,
+                                         " — DRY RUN" if result.get("dry_run") else "")).center(width) + "║",
         "╠" + "═" * width + "╣",
         "",
     ]
@@ -229,10 +277,12 @@ def render_text(result):
         if problems:
             verb = "NUDGED" if w["nudge"]["action"] in ("write", "overwrite", "unchanged") else "FLAGGED"
             tail = tail.ljust(24) + "  → %s (%s)" % (verb, ", ".join(p.lower() for p in problems))
+        if w["notes"]:
+            tail += "  [%s]" % "; ".join(w["notes"])
         lines.append("  %s %s  %s  %s" % (mark, name, steps, tail))
     lines.append("")
 
-    written = [w for w in workers if w["nudge"]["action"] in ("write", "overwrite")]
+    written = [w for w in workers if w["nudge"]["action"] in WRITTEN_ACTIONS]
     lines.append("NUDGES WRITTEN: %d" % len(written))
     for w in written:
         note = ""
@@ -254,7 +304,12 @@ def render_text(result):
     removed = [w for w in workers if w["nudge"]["action"] == "delete"]
     lines.append("STALE NUDGES REMOVED: %d" % len(removed))
     for w in removed:
-        lines.append("  - %s (worker recovered)" % _display_path(w["nudge"]["path"], repo))
+        lines.append("  - %s" % w["nudge"]["log"])
+    errors = [d for d in result["detections"] if d["id"] == "BS-NUDGE-ERROR"]
+    if errors:
+        lines.append("NUDGE ERRORS: %d" % len(errors))
+        for d in errors:
+            lines.append("  - %s" % d["message"])
     lines.append("")
 
     blockers = [d for d in result["detections"] if d["id"] == "BS-BLOCKED"]

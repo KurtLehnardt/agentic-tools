@@ -2,8 +2,8 @@
 
 Exit codes for ``babysit tick``:
     0  the tick ran; nothing needs the model (nudges may have been written)
-    1  the tick ran; at least one BLOCKED or UNKNOWN_ASSIGNMENT outcome needs the
-       model (see "llm_required" in the JSON)
+    1  the tick ran; at least one BLOCKED, UNKNOWN_ASSIGNMENT, or NUDGE_ERROR
+       outcome needs the model (see "llm_required" in the JSON)
     2  bad input or internal failure: usage error, missing state dir, not a git
        repository, unreadable config.json or babysit.json, or an unexpected
        exception. On bad input nothing was judged, no nudge was written, and the
@@ -20,6 +20,9 @@ from datetime import datetime, timezone
 
 from babysit_ctl import __version__
 from babysit_ctl import tick as tick_mod
+
+# The clock, as a module attribute so tests can replace it.
+_clock = time.time
 
 
 def _timestamp(value):
@@ -53,7 +56,7 @@ def build_parser():
             "Discover build/tNN-* worker worktrees, read tasks/tNN.json from the state dir, "
             "apply the detection rules, write NUDGE.md atomically into drifting worktrees, "
             "remove stale nudges, and persist the tick counter in <state-dir>/babysit.json. "
-            "Exit 0 ok, 1 model needed (BLOCKED or UNKNOWN_ASSIGNMENT), 2 bad input, 3 auto-stop."
+            "Exit 0 ok, 1 model needed (BLOCKED, UNKNOWN_ASSIGNMENT, NUDGE_ERROR), 2 bad input, 3 auto-stop."
         ),
     )
     tk.add_argument("--state-dir", required=True,
@@ -61,17 +64,22 @@ def build_parser():
     tk.add_argument("--repo", help="Any path inside the repository (default: the repository holding --state-dir).")
     tk.add_argument("--json", action="store_true", help="Emit the babysit/tick/v1 JSON result.")
     tk.add_argument("--reset", action="store_true",
-                    help="Start a new session: this tick becomes tick 1 and the 2-hour clock restarts.")
+                    help=("Manual override: start a new session now. Sessions also start by themselves "
+                          "after an auto-stop or a gap of more than 15 minutes."))
+    tk.add_argument("--dry-run", action="store_true",
+                    help="Report what the tick would do without writing NUDGE.md or the state file.")
     tk.add_argument("--now", type=_timestamp,
-                    help="Evaluate as of this time (epoch seconds or ISO 8601); for tests and replays.")
+                    help=("Evaluate as of this time (epoch seconds or ISO 8601), for replays. "
+                          "Implies --dry-run."))
     tk.set_defaults(func=_cmd_tick)
     return parser
 
 
 def _cmd_tick(args, stdout, stderr):
-    now = args.now if args.now is not None else time.time()
+    now = args.now if args.now is not None else _clock()
+    dry_run = args.dry_run or args.now is not None
     try:
-        result, code = tick_mod.run(args.state_dir, now, repo=args.repo, reset=args.reset)
+        result, code = tick_mod.run(args.state_dir, now, repo=args.repo, reset=args.reset, dry_run=dry_run)
     except tick_mod.InputError as exc:
         stderr.write("babysit tick: %s\n" % exc)
         return tick_mod.EXIT_BAD_INPUT

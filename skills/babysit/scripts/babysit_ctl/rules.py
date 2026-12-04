@@ -17,6 +17,8 @@ from babysit_ctl.snapshot import NUDGE_FILES, matches_any
 
 # rule id -> problem name. UNKNOWN_ASSIGNMENT is not a row of the original
 # table, but the original Phase 2 names it, and it is reported the same way.
+# NUDGE_ERROR is raised by the tick itself when NUDGE.md cannot be written or
+# removed; it is never part of an assessment.
 RULES = OrderedDict((
     ("BS-STALLED", "STALLED"),
     ("BS-SLOW", "SLOW"),
@@ -25,26 +27,33 @@ RULES = OrderedDict((
     ("BS-NO-PROGRESS", "NO PROGRESS"),
     ("BS-BLOCKED", "BLOCKED"),
     ("BS-UNKNOWN-ASSIGNMENT", "UNKNOWN_ASSIGNMENT"),
+    ("BS-NUDGE-ERROR", "NUDGE_ERROR"),
 ))
-PROBLEM_TO_RULE = {problem: rule for rule, problem in RULES.items()}
 
 # Outcomes the tool cannot resolve on its own: the model handles these.
-LLM_RULES = ("BS-BLOCKED", "BS-UNKNOWN-ASSIGNMENT")
+LLM_RULES = ("BS-BLOCKED", "BS-UNKNOWN-ASSIGNMENT", "BS-NUDGE-ERROR")
+# Detections that never produce a NUDGE.md.
+NO_NUDGE_RULES = ("BS-UNKNOWN-ASSIGNMENT", "BS-NUDGE-ERROR")
 
 STALL_MINUTES = 10          # STALLED: "No commits in the last 10 minutes"
 NO_PROGRESS_MINUTES = 10    # NO PROGRESS: "Worktree exists for 10+ minutes with zero commits"
-REPEATED_FAILURE_COMMITS = 3  # REPEATED FAILURE: "3+ commits on the same step"
+REPEATED_FAILURE_COMMITS = 3  # REPEATED FAILURE: "3+ commits on the same step" ...
+REPEATED_FAILURE_FIXES = 2    # ... of which at least 2 are fix commits (a retry, not a follow-up)
 # SLOW: max minutes per step. S, M and L come from the skill's table; XL was
 # missing there and continues its 10-minute steps.
 SLOW_MINUTES = OrderedDict((("S", 10), ("M", 20), ("L", 30), ("XL", 40)))
 
-# "feat(t03): step 2 - ...", "fix(t03)!: [R-001] [R-004] step 2 ...". The scope
-# must be this task's id; any conventional-commit type counts.
+NOTE_TAGS_MISSING = "step tags missing"
+
+# "feat(t03): [R-001] step 2 - ...", "fix(t03)!: [R-001] [R-004] step 2 ...". The
+# scope must be this task's id; any conventional-commit type counts as a step tag.
 _STEP_RE = re.compile(
-    r"^[A-Za-z]+\((?P<scope>[^)]*)\)!?:\s*(?:\[[^\]]*\]\s*)*step\s+(?P<step>\d+)\b",
+    r"^(?P<type>[A-Za-z]+)\((?P<scope>[^)]*)\)!?:\s*(?:\[[^\]]*\]\s*)*step\s+(?P<step>\d+)\b",
     re.IGNORECASE,
 )
-_BLOCKED_RE = re.compile(r"BLOCKED:(?P<reason>[^\n]*)")
+# BLOCKED: must start a line (after optional whitespace), so a subject that merely
+# mentions the word does not count.
+_BLOCKED_RE = re.compile(r"^\s*BLOCKED:(?P<reason>[^\n]*)$", re.MULTILINE)
 
 
 @dataclass
@@ -72,6 +81,13 @@ class Detection:
 
 @dataclass
 class Assessment:
+    """The verdict on one worker.
+
+    ``steps_total``, ``next_step`` and ``remaining_steps`` are None whenever the
+    step list is not known: the manifest has no ``steps``, or commits carry step
+    numbers outside 1..N (plan-wide numbering). Nudges then never name a step.
+    """
+
     snapshot: object
     status: str  # healthy | complete | flagged | unknown_assignment
     detections: List[Detection] = field(default_factory=list)
@@ -83,6 +99,7 @@ class Assessment:
     uncommitted: bool = False
     first_commit_at: Optional[float] = None
     last_commit_at: Optional[float] = None
+    notes: List[str] = field(default_factory=list)
 
     @property
     def problems(self):
@@ -90,21 +107,27 @@ class Assessment:
 
     @property
     def nudge_detections(self):
-        """Detections a NUDGE.md is written for (all except UNKNOWN_ASSIGNMENT)."""
-        return [d for d in self.detections if d.rule_id != "BS-UNKNOWN-ASSIGNMENT"]
+        """Detections a NUDGE.md is written for."""
+        return [d for d in self.detections if d.rule_id not in NO_NUDGE_RULES]
 
 
-def step_of(commit_message, task_id):
-    """Return the step number a commit is tagged with for this task, else None."""
+def step_tag(commit_message, task_id):
+    """Return (type, step) for a commit tagged with a step of this task, else None."""
     subject = commit_message.split("\n", 1)[0].strip()
     match = _STEP_RE.match(subject)
     if not match or match.group("scope").strip().lower() != task_id.lower():
         return None
-    return int(match.group("step"))
+    return match.group("type").lower(), int(match.group("step"))
+
+
+def step_of(commit_message, task_id):
+    """Return the step number a commit is tagged with for this task, else None."""
+    tag = step_tag(commit_message, task_id)
+    return tag[1] if tag else None
 
 
 def blocked_reason(commit_message):
-    """Return the text after ``BLOCKED:`` in a commit message, or None."""
+    """Return the text after a line-leading ``BLOCKED:`` in a commit message, or None."""
     match = _BLOCKED_RE.search(commit_message)
     if not match:
         return None
@@ -116,7 +139,8 @@ def out_of_scope_files(snapshot):
     """Changed files, committed or not, that the manifest does not allow.
 
     Allowed means listed in owned_files or shared_files (gate-check.sh allows
-    both), or matched by scope_ignore. NUDGE.md and its .tmp never count.
+    both), or matched by scope_ignore on the full path or the basename. NUDGE.md
+    and its .tmp never count.
     """
     manifest = snapshot.manifest
     allowed = set(manifest.owned_files) | set(manifest.shared_files)
@@ -145,18 +169,22 @@ def assess(snapshot, now):
     manifest = snapshot.manifest
     commits = snapshot.commits
     task_id = manifest.task_id
-    tagged = [(c, step_of(c.message, task_id)) for c in commits]
-    completed = sorted({step for _, step in tagged if step is not None})
-    total = len(manifest.steps) if manifest.steps is not None else None
-    complete = bool(total) and set(range(1, total + 1)).issubset(completed)
+    tagged = [(c, step_tag(c.message, task_id)) for c in commits]
+    completed = sorted({tag[1] for _, tag in tagged if tag})
+    notes = []
+    if commits and not completed:
+        notes.append(NOTE_TAGS_MISSING)
 
+    total = len(manifest.steps) if manifest.steps is not None else None
+    if total is not None and any(n < 1 or n > total for n in completed):
+        notes.append("step numbers outside 1..%d in commits" % total)
+        total = None
     if total is not None:
         remaining = [n for n in range(1, total + 1) if n not in completed]
         next_step = remaining[0] if remaining else None
+        complete = total > 0 and not remaining
     else:
-        remaining = None
-        gaps = [n for n in range(1, (max(completed) if completed else 0) + 2) if n not in completed]
-        next_step = gaps[0]
+        remaining, next_step, complete = None, None, False
 
     uncommitted = any(f not in NUDGE_FILES for f in snapshot.uncommitted_files)
     first_at = commits[-1].timestamp if commits else None
@@ -179,11 +207,11 @@ def assess(snapshot, now):
             ))
 
     # SLOW: (elapsed time since first commit) / (steps completed) above the tier's
-    # threshold. With zero steps completed the elapsed time itself is the pace.
-    if commits and not complete:
+    # threshold. Without step tags there is no pace to measure, so no guess.
+    if completed and not complete:
         threshold = SLOW_MINUTES[manifest.complexity]
         elapsed = now - first_at
-        pace = elapsed / len(completed) if completed else elapsed
+        pace = elapsed / len(completed)
         if pace > threshold * 60:
             detections.append(Detection(
                 "BS-SLOW",
@@ -203,17 +231,19 @@ def assess(snapshot, now):
         ))
 
     # REPEATED FAILURE: 3+ commits on the same step "without moving on", so the
-    # step counted is the one the latest step-tagged commit names.
-    if not complete:
-        latest = next((step for _, step in tagged if step is not None), None)
-        if latest is not None:
-            attempts = [c.sha for c, step in tagged if step == latest]
-            if len(attempts) >= REPEATED_FAILURE_COMMITS:
-                detections.append(Detection(
-                    "BS-REPEATED-FAILURE",
-                    "%d commits on step %d without moving on." % (len(attempts), latest),
-                    data={"step": latest, "commits": len(attempts), "shas": attempts},
-                ))
+    # step counted is the one the latest step-tagged commit names, and at least two
+    # of them must be fix commits so that a step plus its test is not a "failure".
+    if not complete and completed:
+        latest = next(tag[1] for _, tag in tagged if tag)
+        same = [(c, tag[0]) for c, tag in tagged if tag and tag[1] == latest]
+        fixes = [c for c, kind in same if kind == "fix"]
+        if len(same) >= REPEATED_FAILURE_COMMITS and len(fixes) >= REPEATED_FAILURE_FIXES:
+            detections.append(Detection(
+                "BS-REPEATED-FAILURE",
+                "%d commits on step %d (%d of them fixes) without moving on." % (len(same), latest, len(fixes)),
+                data={"step": latest, "commits": len(same), "fixes": len(fixes),
+                      "shas": [c.sha for c, _ in same]},
+            ))
 
     # NO PROGRESS: worktree exists for 10+ minutes with zero commits.
     if not commits and snapshot.created_at is not None:
@@ -226,7 +256,7 @@ def assess(snapshot, now):
                 metrics={"age_minutes": _minutes(age)},
             ))
 
-    # BLOCKED: the last commit message contains "BLOCKED:".
+    # BLOCKED: the last commit message has a line starting with "BLOCKED:".
     if commits:
         reason = blocked_reason(commits[0].message)
         if reason is not None:
@@ -254,6 +284,7 @@ def assess(snapshot, now):
         uncommitted=uncommitted,
         first_commit_at=first_at,
         last_commit_at=last_at,
+        notes=notes,
     )
 
 

@@ -295,9 +295,12 @@ Write `.claude/build/tasks/tNN.json` — `gate-check.sh` reads this:
   "owned_files": ["src/auth/token.ts", "src/auth/middleware.ts", "tests/auth/token.spec.ts"],
   "shared_files": ["src/auth/index.ts"],
   "depends_on": ["t01"],
-  "diff_base": null
+  "diff_base": null,
+  "steps": ["Add the expiry check to token.ts", "Reject expired tokens in middleware.ts", "Add the expiry tests"]
 }
 ```
+
+`steps` (optional, recommended) lists the task's assigned steps in order, the same subset of plan steps the dispatch prompt gives under "Assigned steps". Step numbers are **local to the task**: workers number them 1..N in that order, and `step N` in a commit message means the Nth entry of `steps`, never the step's number in the full plan. `/babysit` reads it to know the step total, to tell a finished worker from a stalled one, and to name the next step in a nudge; without it babysit never names a step number. `gate-check.sh` and `build-ctl lint-plan` ignore it.
 
 After writing the manifests, rebuild `.claude/build/plan.json` from them in dispatch order and run `"$CTL" lint-plan --phase manifest` with the same arguments as in Phase 1. Errors are decomposition defects, and the decomposition is yours: fix the manifests and re-run. If errors remain after three attempts, escalate to the human with the findings. Warnings (`LP-TIER-002`, `LP-CONCURRENCY-001`) go into the Phase 4.5 preview.
 
@@ -316,7 +319,7 @@ Definition of Done:
 - [ ] gate-check.sh t03 exits 0
 - [ ] Changes confined to owned files; shared-file edits inside the t03 region only
 - [ ] No existing test deleted, skipped, or weakened
-- [ ] Commits follow `feat(t03): [R-001] description`
+- [ ] Commits follow `feat(t03): [R-001] step N - description` (N is the local step number from `steps`)
 ```
 
 ---
@@ -425,7 +428,7 @@ Gate script: [GATE]   Build state dir: [STATE]   Diff base: [BASE_SHA, or "none"
 ### Binding contracts you must not violate:
 [EXCERPTS + CHECK COMMANDS]
 
-### Assigned steps:
+### Assigned steps (numbered 1..N, as in the manifest's `steps`):
 [SUBSET_OF_PLAN_STEPS]
 
 ### Files you own (exclusive):

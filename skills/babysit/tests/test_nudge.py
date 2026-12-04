@@ -13,8 +13,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..", "scripts")))
 
+import re  # noqa: E402
+
 from babysit_ctl import nudge, rules  # noqa: E402
+from babysit_ctl.snapshot import Commit  # noqa: E402
 from test_rules import MIN, NOW, snap  # noqa: E402
+
+REFERENCE = os.path.normpath(os.path.join(HERE, "..", "references", "babysit-tick.md"))
+STEP_NUMBER = re.compile(r"\bstep \d", re.IGNORECASE)
 
 
 def plan_for(snapshot, now=NOW):
@@ -66,12 +72,35 @@ class RenderTest(unittest.TestCase):
         text = self.render(snap([], created_min=25, steps=["a", "b"], complexity="L"))
         self.assertIn("This worktree has been active for 25m with no commits.", text)
         self.assertIn("Your assigned steps are:\n  1. a\n  2. b\n", text)
-        self.assertIn("Start with step 1.", text)
+        self.assertIn("Start with step 1: a.", text)
         self.assertIn("- Last commit: none", text)
 
-    def test_no_progress_without_a_step_list(self):
+    def test_no_progress_without_a_step_list_names_no_step(self):
         text = self.render(snap([], created_min=25))
         self.assertIn("not recorded in tasks/t01.json", text)
+        self.assertIn("Start with %s." % nudge.UNKNOWN_FIRST_STEP, text)
+        self.assertIsNone(STEP_NUMBER.search(text))
+
+    def test_plan_wide_step_numbers_are_never_renamed(self):
+        # The worker numbers its steps 7 and 8 (plan-wide); the manifest has no steps.
+        text = self.render(snap([(15, "feat(t01): step 8"), (20, "feat(t01): step 7")], complexity="XL"))
+        self.assertIn("Your next step is: %s" % nudge.UNKNOWN_NEXT_STEP, text)
+        self.assertIsNone(STEP_NUMBER.search(text))
+
+    def test_plan_wide_numbers_with_a_local_step_list(self):
+        s = snap([(15, "feat(t01): step 8"), (20, "feat(t01): step 7")], complexity="XL", steps=["a", "b"])
+        text = self.render(s)
+        self.assertIn("Your next step is: %s" % nudge.UNKNOWN_NEXT_STEP, text)
+        self.assertIn("your step commits use numbers outside 1..2", text)
+        self.assertIsNone(STEP_NUMBER.search(text))
+
+    def test_finished_worker_awaiting_the_judge(self):
+        # All its steps are committed, but without a step list babysit cannot know that.
+        commits = [(15, "feat(t01): step 3"), (16, "feat(t01): step 2"), (17, "feat(t01): step 1")]
+        text = self.render(snap(commits, complexity="XL"))
+        self.assertIn("## Status: STALLED", text)
+        self.assertIn("Your next step is: %s" % nudge.UNKNOWN_NEXT_STEP, text)
+        self.assertNotIn("step 4", text)
 
     def test_slow_template(self):
         s = snap([(1, "feat(t01): step 2"), (100, "feat(t01): step 1")], steps=["a", "b", "c"],
@@ -93,6 +122,39 @@ class RenderTest(unittest.TestCase):
         self.assertIn("## Status: STALLED, SCOPE DRIFT, REPEATED FAILURE", text)
         self.assertLess(text.index("**STALLED**"), text.index("**SCOPE DRIFT**"))
         self.assertLess(text.index("**SCOPE DRIFT**"), text.index("**REPEATED FAILURE**"))
+
+
+class TemplatesInReferenceTest(unittest.TestCase):
+    def test_by_hand_fallback_carries_every_template_verbatim(self):
+        with open(REFERENCE, encoding="utf-8") as handle:
+            reference = handle.read()
+        for name in sorted(set(nudge.TEMPLATE_FILES.values()) | {"nudge.md"}):
+            with self.subTest(template=name):
+                with open(os.path.join(nudge.TEMPLATE_DIR, name), encoding="utf-8") as handle:
+                    self.assertIn(handle.read().rstrip("\n"), reference)
+
+
+class FingerprintTest(unittest.TestCase):
+    def fp(self, snapshot):
+        return nudge.fingerprint(rules.assess(snapshot, NOW))
+
+    def drifting(self, **kw):
+        return snap([(1, "feat(t01): step 1")], committed=["other.ts"], **kw)
+
+    def test_fingerprint_ignores_the_clock(self):
+        s = self.drifting()
+        self.assertEqual(nudge.fingerprint(rules.assess(s, NOW)), nudge.fingerprint(rules.assess(s, NOW + 3 * MIN)))
+
+    def test_fingerprint_follows_head_uncommitted_and_steps(self):
+        base = self.fp(self.drifting())
+        moved = self.drifting()
+        moved.head = "another-head"
+        self.assertNotEqual(self.fp(moved), base)
+        dirty = self.drifting(uncommitted=["src/a.ts"])
+        self.assertNotEqual(self.fp(dirty), base)
+        more = self.drifting()
+        more.commits = [Commit("c9", NOW - MIN, "feat(t01): step 2")] + more.commits
+        self.assertNotEqual(self.fp(more), base)
 
 
 class PlanTest(unittest.TestCase):
@@ -134,6 +196,27 @@ class PlanTest(unittest.TestCase):
 
 
 class AtomicWriteTest(unittest.TestCase):
+    def test_symlinked_tmp_does_not_redirect_the_write(self):
+        outside = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, outside)
+        victim = os.path.join(outside, "victim.txt")
+        with open(victim, "w") as handle:
+            handle.write("precious\n")
+        os.symlink(victim, os.path.join(self.dir, ".NUDGE.md.tmp"))
+        nudge.apply_plan(self.plan())
+        with open(victim) as handle:
+            self.assertEqual(handle.read(), "precious\n")
+        with open(self.path) as handle:
+            self.assertEqual(handle.read(), "hello\n")
+        self.assertFalse(os.path.islink(self.path))
+        self.assertEqual(sorted(os.listdir(self.dir)), ["NUDGE.md"])
+
+    def test_stale_tmp_file_is_replaced(self):
+        with open(os.path.join(self.dir, ".NUDGE.md.tmp"), "w") as handle:
+            handle.write("half a nudge")
+        nudge.apply_plan(self.plan())
+        self.assertEqual(sorted(os.listdir(self.dir)), ["NUDGE.md"])
+
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir)

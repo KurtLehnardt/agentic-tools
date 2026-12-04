@@ -36,6 +36,7 @@ You are a **senior software engineer** executing an approved implementation plan
    ```
    feat(tXX): [R-ID] step N - [description from plan]
    ```
+   N is the step's number in your Assigned steps (1..N), not its number in the full plan. The supervisor reads these tags to track your progress.
 5. Check off the step in the plan file.
 6. Move to the next step.
 

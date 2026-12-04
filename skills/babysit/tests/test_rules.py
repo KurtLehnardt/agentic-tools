@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..", "scripts")))
 
 from babysit_ctl import rules  # noqa: E402
 from babysit_ctl.snapshot import (  # noqa: E402
-    Commit, Manifest, ManifestError, WorkerSnapshot, glob_to_re, normalise_path,
+    Commit, Manifest, ManifestError, WorkerSnapshot, glob_to_re, matches_any, normalise_path,
     parse_manifest, task_id_for_branch,
 )
 
@@ -107,9 +107,13 @@ class SlowTest(unittest.TestCase):
         self.assertFalse(self.slow("XL", 35, 1))
         self.assertTrue(self.slow("XL", 41, 1))
 
-    def test_zero_steps_completed_uses_elapsed_time(self):
-        self.assertTrue(self.slow("S", 11, 0))
-        self.assertFalse(self.slow("S", 9, 0))
+    def test_no_step_tags_means_no_pace_and_a_note(self):
+        # N6: commits exist but none carries a step tag: no guess, a note instead.
+        self.assertFalse(self.slow("S", 500, 0))
+        commits = [(m, "fix(t01): retry the migration") for m in (1, 2, 3, 4)]
+        a = rules.assess(snap(commits, uncommitted=["src/a.ts"]), NOW)
+        self.assertEqual(a.detections, [])
+        self.assertEqual(a.notes, [rules.NOTE_TAGS_MISSING])
 
     def test_no_commits_is_never_slow(self):
         self.assertNotIn("BS-SLOW", rule_ids(snap([], created_min=500)))
@@ -146,6 +150,12 @@ class ScopeDriftTest(unittest.TestCase):
         s.scope_ignore = ("*.json", "dist/**", ".claude/**")
         self.assertEqual(rule_ids(s), [])
 
+    def test_scope_ignore_matches_the_basename_too(self):
+        # gate-check.sh matches scope_ignore on the full path OR the basename.
+        s = snap([(1, "feat(t01): step 1")], committed=["packages/a/yarn.lock", "src/__snapshots__/x.snap"])
+        s.scope_ignore = ("*.lock", "*.snap")
+        self.assertEqual(rule_ids(s), [])
+
     def test_exact_match_only(self):
         # gate-check.sh matches owned files by exact string, so babysit does too.
         s = snap([(1, "feat(t01): step 1")], owned=["src/payments/*"], committed=["src/payments/a.ts"])
@@ -161,11 +171,21 @@ class RepeatedFailureTest(unittest.TestCase):
         self.assertEqual(a.detections[0].data["step"], 2)
         self.assertEqual(a.detections[0].data["commits"], 5)
 
-    def test_three_is_the_threshold(self):
+    def test_three_commits_with_two_fixes_is_the_threshold(self):
         two = [(1, "fix(t01): step 2"), (2, "feat(t01): step 2")]
         self.assertNotIn("BS-REPEATED-FAILURE", rule_ids(snap(two)))
         three = [(1, "fix(t01): step 2")] + two
         self.assertIn("BS-REPEATED-FAILURE", rule_ids(snap(three)))
+
+    def test_a_step_with_its_test_and_one_fix_is_not_a_failure(self):
+        self.assertNotIn("BS-REPEATED-FAILURE", rule_ids(snap([(1, "fix(t01): step 2"), (2, "test(t01): step 2")])))
+        commits = [(1, "fix(t01): step 2"), (2, "test(t01): step 2"), (3, "feat(t01): step 2")]
+        self.assertNotIn("BS-REPEATED-FAILURE", rule_ids(snap(commits)))
+
+    def test_not_flagged_once_every_step_is_committed(self):
+        commits = [(m, "fix(t01): step 2") for m in (1, 2, 3)] + [(4, "feat(t01): step 1")]
+        a = rules.assess(snap(commits, steps=["a", "b"]), NOW)
+        self.assertEqual((a.status, a.detections), ("complete", []))
 
     def test_moving_on_clears_it(self):
         commits = [(1, "feat(t01): step 3")] + [(m, "fix(t01): step 2") for m in (2, 3, 4)]
@@ -206,6 +226,11 @@ class BlockedTest(unittest.TestCase):
         s = snap([(1, "feat(t01): step 2"), (2, "wip(t01): step 1 BLOCKED: x")])
         self.assertNotIn("BS-BLOCKED", rule_ids(s))
 
+    def test_blocked_must_start_a_line(self):
+        self.assertIsNone(rules.blocked_reason("fix(t01): handle the BLOCKED: state in the queue"))
+        self.assertEqual(rules.blocked_reason("wip(t01): step 2\n\n  BLOCKED: need db"), "need db")
+        self.assertEqual(rules.blocked_reason("BLOCKED: turn budget exhausted"), "turn budget exhausted")
+
     def test_empty_reason(self):
         self.assertEqual(rules.blocked_reason("BLOCKED:"), "(no reason given)")
         self.assertIsNone(rules.blocked_reason("blocked: lowercase is not the marker"))
@@ -241,9 +266,18 @@ class CompleteTest(unittest.TestCase):
         a = rules.assess(snap([(7, "feat(t01): step 2"), (15, "feat(t01): step 1")], steps=["a", "b", "c"]), NOW)
         self.assertEqual((a.status, a.next_step, a.remaining_steps), ("healthy", 3, [3]))
 
-    def test_next_step_without_a_step_list(self):
+    def test_no_next_step_without_a_step_list(self):
         a = rules.assess(snap([(1, "feat(t01): step 3"), (2, "feat(t01): step 1")]), NOW)
-        self.assertEqual((a.steps_total, a.remaining_steps, a.next_step), (None, None, 2))
+        self.assertEqual((a.steps_total, a.remaining_steps, a.next_step), (None, None, None))
+
+    def test_complete_needs_every_step_covered_not_a_count(self):
+        commits = [(1, "feat(t01): step 7"), (2, "feat(t01): step 2"), (3, "feat(t01): step 1")]
+        a = rules.assess(snap(commits, steps=["a", "b", "c"]), NOW)
+        self.assertEqual(a.status, "healthy")
+        self.assertEqual((a.steps_total, a.next_step, a.remaining_steps), (None, None, None))
+        self.assertEqual(a.notes, ["step numbers outside 1..3 in commits"])
+        a = rules.assess(snap([(1, "feat(t01): step 1"), (2, "feat(t01): step 1")], steps=["a", "b"]), NOW)
+        self.assertEqual((a.status, a.remaining_steps), ("healthy", [2]))
 
 
 class StepParsingTest(unittest.TestCase):
@@ -290,6 +324,7 @@ class ManifestTest(unittest.TestCase):
             (dict(self.GOOD, steps="one"), "steps"),
             (dict(self.GOOD, diff_base=""), "diff_base"),
             (dict(self.GOOD, diff_base=5), "diff_base"),
+            (dict(self.GOOD, diff_base="--output=/tmp/x"), "diff_base"),
             (dict(self.GOOD, branch=1), "branch"),
         ]
         for doc, needle in bad:
@@ -297,6 +332,35 @@ class ManifestTest(unittest.TestCase):
                 with self.assertRaises(ManifestError) as ctx:
                     parse_manifest(doc, "t03")
                 self.assertIn(needle, str(ctx.exception))
+
+
+GATE_CHECK = os.path.normpath(os.path.join(HERE, "..", "..", "build", "scripts", "gate-check.sh"))
+
+
+def gate_check_matcher():
+    """Load glob_to_re and match_any from the Python embedded in gate-check.sh."""
+    with open(GATE_CHECK, encoding="utf-8") as handle:
+        text = handle.read()
+    start = text.index("def glob_to_re(")
+    end = text.index("# ---- 1 & 2")
+    namespace = {}
+    exec("import os, re\n" + text[start:end], namespace)  # noqa: S102 - the repository's own script
+    return namespace["match_any"]
+
+
+class GateCheckParityTest(unittest.TestCase):
+    PATHS = ("yarn.lock", "packages/a/yarn.lock", "src/__snapshots__/a.test.ts.snap", "README.md",
+             "docs/guide/intro.md", "dist/a/b.js", "src/dist/x.js", ".claude/build/config.json",
+             "src/a.ts", "a/b/c/d.py", "Makefile")
+    PATTERNS = ("*.lock", "*.snap", "*.md", "dist/**", "**/dist/**", ".claude/**", "src/*.ts",
+                "a/**/d.py", "?akefile", "**", "docs/*.md")
+
+    def test_scope_ignore_matching_agrees_with_gate_check(self):
+        gate_match = gate_check_matcher()
+        for pattern in self.PATTERNS:
+            for path in self.PATHS:
+                with self.subTest(pattern=pattern, path=path):
+                    self.assertEqual(matches_any(path, (pattern,)), gate_match(path, [pattern]))
 
 
 class HelpersTest(unittest.TestCase):
@@ -317,8 +381,9 @@ class HelpersTest(unittest.TestCase):
 
     def test_rule_table_order(self):
         self.assertEqual(list(rules.RULES.values()), [
-            "STALLED", "SLOW", "SCOPE DRIFT", "REPEATED FAILURE", "NO PROGRESS", "BLOCKED", "UNKNOWN_ASSIGNMENT"])
-        self.assertEqual(rules.LLM_RULES, ("BS-BLOCKED", "BS-UNKNOWN-ASSIGNMENT"))
+            "STALLED", "SLOW", "SCOPE DRIFT", "REPEATED FAILURE", "NO PROGRESS", "BLOCKED", "UNKNOWN_ASSIGNMENT",
+            "NUDGE_ERROR"])
+        self.assertEqual(rules.LLM_RULES, ("BS-BLOCKED", "BS-UNKNOWN-ASSIGNMENT", "BS-NUDGE-ERROR"))
 
 
 if __name__ == "__main__":

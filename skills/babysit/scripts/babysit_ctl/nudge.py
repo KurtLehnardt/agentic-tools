@@ -12,6 +12,7 @@ in the existing NUDGE.md leaves the file untouched, so repeated ticks on an
 unchanged worker do not rewrite it.
 """
 
+import errno
 import hashlib
 import json
 import os
@@ -98,13 +99,20 @@ def fingerprint(assessment):
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
 
+# Without a known step list the tool never names a step number: the worker's own
+# numbering (local or plan-wide) is not knowable from the manifest.
+UNKNOWN_NEXT_STEP = "your next uncompleted step from Assigned steps in your dispatch prompt"
+UNKNOWN_FIRST_STEP = "your first step from Assigned steps in your dispatch prompt"
+
+
 def _step_label(manifest, number):
-    if manifest.steps is not None and 1 <= number <= len(manifest.steps):
-        return "step %d: %s" % (number, manifest.steps[number - 1])
-    return "step %d" % number
+    return "step %d: %s" % (number, manifest.steps[number - 1])
 
 
 def _unrecorded(manifest):
+    if manifest.steps is not None:
+        return ("your step commits use numbers outside 1..%d, the steps in tasks/%s.json; "
+                "see Assigned steps in your dispatch prompt" % (len(manifest.steps), manifest.task_id))
     return "not recorded in tasks/%s.json; see Assigned steps in your dispatch prompt" % manifest.task_id
 
 
@@ -134,12 +142,18 @@ def _template_values(assessment, detection, now):
     total = assessment.steps_total
     all_steps = list(range(1, total + 1)) if total is not None else None
     next_step = assessment.next_step
+    if next_step is not None:
+        next_label = first_label = _step_label(manifest, next_step)
+    elif assessment.remaining_steps == []:
+        next_label = first_label = "none: all assigned steps have commits"
+    else:
+        next_label, first_label = UNKNOWN_NEXT_STEP, UNKNOWN_FIRST_STEP
     values = {
-        "next_step": _step_label(manifest, next_step) if next_step else "none: all assigned steps have commits",
+        "next_step": next_label,
         "out_of_scope_files": "\n".join("  - %s" % f for f in assessment.out_of_scope),
         "owned_files": _file_lines(manifest),
         "full_step_list": _step_list_lines(manifest, all_steps),
-        "first_step": str(next_step or 1),
+        "first_step": first_label,
         "completed": str(len(assessment.steps_completed)),
         "total": str(total) if total is not None else "?",
         "complexity": manifest.complexity,
@@ -174,8 +188,8 @@ def render(assessment, now, fp=None):
             _template_values(assessment, detection, now)).rstrip("\n")
         actions.append(body if len(detections) == 1 else "**%s**\n\n%s" % (detection.problem, body))
     total = assessment.steps_total
-    if manifest.steps is not None:
-        step_list = "; ".join(_step_label(manifest, n) for n in range(1, len(manifest.steps) + 1)) or "(none)"
+    if total is not None:
+        step_list = "; ".join(_step_label(manifest, n) for n in range(1, total + 1)) or "(none)"
     else:
         step_list = _unrecorded(manifest)
     if assessment.last_commit_at is not None:
@@ -221,18 +235,37 @@ def plan_nudge(assessment, now):
     return NudgePlan("none", path)
 
 
-def atomic_write(path, content):
-    """Write ``content`` to ``path`` through .NUDGE.md.tmp and an atomic rename."""
-    tmp = os.path.join(os.path.dirname(path), NUDGE_TMP_FILE)
+def _unlink_quiet(path):
     try:
-        with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+        os.unlink(path)
+    except OSError as exc:
+        if exc.errno != errno.ENOENT:
+            raise
+
+
+def atomic_write(path, content):
+    """Write ``content`` to ``path`` through .NUDGE.md.tmp and an atomic rename.
+
+    The worktree belongs to a worker, so the temporary path is never trusted:
+    whatever is there (a stale file, or a symlink pointing elsewhere) is unlinked
+    first, and the new file is created with O_EXCL and O_NOFOLLOW so a symlink
+    planted in between makes the write fail instead of following it. The name
+    stays .NUDGE.md.tmp because /build lists it in info/exclude; concurrent
+    ticks are serialised by the tick lock.
+    """
+    tmp = os.path.join(os.path.dirname(path), NUDGE_TMP_FILE)
+    _unlink_quiet(tmp)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp, flags, 0o644)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp, path)
     except BaseException:
         try:
-            os.remove(tmp)
+            _unlink_quiet(tmp)
         except OSError:
             pass
         raise
