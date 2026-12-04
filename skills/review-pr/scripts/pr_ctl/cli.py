@@ -98,6 +98,11 @@ def build_parser():
     _common(mm)
     mm.set_defaults(func=_cmd_merge_method)
 
+    rf = sub.add_parser("refs", help="A PR's number and base and head SHAs only, safe to put in git commands.")
+    rf.add_argument("pr", nargs="?", type=_arg(pr_number), help="PR number (default: the current branch's PR).")
+    _common(rf)
+    rf.set_defaults(func=_cmd_refs)
+
     dp = sub.add_parser("diff-pack", help="A PR diff in size-bounded chunks, with no truncation.")
     dp.add_argument("pr", nargs="?", type=_arg(pr_number), help="PR number (default: the current branch's PR).")
     dp.add_argument("--max-chunk-bytes", type=_bounded_int(diffpack.MIN_CHUNK_BYTES, diffpack.MAX_CHUNK_BYTES),
@@ -142,6 +147,10 @@ def _cmd_merge_method(args):
     return commands.merge_method(args.repo, args.timeout)
 
 
+def _cmd_refs(args):
+    return commands.refs(args.pr, args.repo, args.timeout)
+
+
 def _cmd_diff_pack(args):
     return commands.diff_pack(args.pr, args.repo, args.max_chunk_bytes, args.max_bytes, args.out_dir, args.timeout)
 
@@ -150,13 +159,21 @@ def _cmd_threshold(args):
     return commands.threshold(args.request, args.config, args.score)
 
 
-_CONTROL_RE = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u061c\\u200b-\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069\\ufeff]")
+# Control characters, the soft hyphen, bidirectional and zero-width marks, invisible
+# operators (U+2060-U+2064), the byte order mark, and tag characters (U+E0000-U+E007F).
+_CONTROL_RE = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\xad\\u061c\\u200b-\\u200f\\u2028\\u2029"
+                         "\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff\\U000e0000-\\U000e007f]")
+
+
+def _escape(match):
+    code = ord(match.group(0))
+    return "\\u%04x" % code if code <= 0xFFFF else "\\U%08x" % code
 
 
 def safe(value, limit=200):
     """Render an untrusted value on one terminal line: no control or bidi characters."""
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-    text = _CONTROL_RE.sub(lambda m: "\\u%04x" % ord(m.group(0)), text.replace("\n", "\\n"))
+    text = _CONTROL_RE.sub(_escape, text.replace("\n", "\\n"))
     return text if len(text) <= limit else text[:limit] + "..."
 
 
@@ -182,6 +199,8 @@ def render_text(report):
         lines.append("verdict: %s action: %s" % (report["verdict"], report["action"]))
     elif schema.endswith("/merge-method/v1"):
         lines.append("method: %s (%s)" % (report["method"], report["basis"]))
+    elif schema.endswith("/refs/v1"):
+        lines.append("pr: %d base: %s head: %s" % (report["pr"], report["base_sha"], report["head_sha"]))
     elif schema.endswith("/diff-pack/v1"):
         s = report["summary"]
         lines.append("files=%d +%d -%d bytes=%d chunks=%d truncated=%s" % (

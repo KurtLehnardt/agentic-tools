@@ -1,6 +1,6 @@
 """pr-ctl: the deterministic, read-only PR control plane for /review-pr and /review-prs.
 
-Subcommands: inventory, preflight, findings filter, ci-gate, merge-method,
+Subcommands: inventory, preflight, refs, findings filter, ci-gate, merge-method,
 diff-pack, and threshold. Every subcommand emits JSON with a ``pr-ctl/<cmd>/v1``
 schema id under ``--json`` and exits 0, 1, or 2.
 

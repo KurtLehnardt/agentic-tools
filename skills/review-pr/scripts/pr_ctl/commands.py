@@ -12,7 +12,7 @@ import json
 import os
 import stat
 
-from pr_ctl import diffpack, gh, graph, rules
+from pr_ctl import diffpack, gh, graph, rules, validate
 from pr_ctl.validate import InputError
 
 MAX_JSON_FILE = 8 * 1024 * 1024
@@ -180,8 +180,9 @@ def build_inventory(data, depends=()):
                                           pr=p["number"], ci_rollup=p["ci_rollup"]))
     for p in prs:
         p["depends_on"] = order["depends_on"][p["number"]]
-        p["retarget_base_after_merge_of"] = (
-            [d["pr"] for d in p["depends_on"] if d["kind"] == "base"] if p["number"] in order["retarget"] else [])
+        move = order["retarget"].get(p["number"])
+        p["retarget_base_after_merge_of"] = [move["after_merge_of"]] if move else []
+        p["retarget_to"] = move["new_base"] if move else None
         del p["declared"]
     return _report("inventory", findings,
                    repo=_str(data.get("nameWithOwner")), default_branch=default_branch,
@@ -189,7 +190,8 @@ def build_inventory(data, depends=()):
                    merge_order=order["order"], cycles=order["cycles"],
                    blocked_by_cycle=order["blocked_by_cycle"], prs=prs,
                    untrusted_text_fields=["repo", "default_branch", "prs[].title", "prs[].url",
-                                          "prs[].base", "prs[].head", "prs[].created_at"])
+                                          "prs[].base", "prs[].head", "prs[].retarget_to",
+                                          "prs[].created_at"])
 
 
 # ---------------------------------------------------------------------------
@@ -227,6 +229,43 @@ def build_preflight(doc):
     return _report("preflight", findings, verdict=verdict, pr=pr,
                    untrusted_text_fields=["pr.title", "pr.url", "pr.base", "pr.head",
                                           "findings[].reviewers[]"])
+
+
+# ---------------------------------------------------------------------------
+# refs
+
+REFS_FIELDS = "number,baseRefOid,headRefOid"
+
+
+def refs(number=None, repo=None, timeout=gh.DEFAULT_TIMEOUT):
+    """The PR's number and its base and head commit SHAs, and nothing else.
+
+    Branch names are attacker-chosen and may contain shell syntax, so they are
+    never requested or printed. The output holds only a validated PR number and
+    validated hex SHAs, which are safe to place in a git command.
+    """
+    argv = ["pr", "view"] + _repo_args(repo) + ["--json", REFS_FIELDS]
+    if number is not None:
+        argv += ["--", str(number)]
+    doc = _loads(gh.run_gh(argv, timeout=timeout), "gh pr view")
+    return build_refs(doc, number)
+
+
+def build_refs(doc, number=None):
+    if not isinstance(doc, dict) or _int(doc.get("number")) is None:
+        raise InputError("gh pr view did not return a pull request")
+    got = validate.pr_number(str(doc["number"]))
+    if number is not None and got != number:
+        raise InputError("gh pr view returned a different pull request")
+    try:
+        base = validate.sha(doc.get("baseRefOid"))
+        head = validate.sha(doc.get("headRefOid"))
+    except InputError:
+        raise InputError("gh pr view returned a base or head commit id that is not a full hex SHA")
+    return _report("refs", [], pr=got, base_sha=base, head_sha=head,
+                   fetch_argv=["git", "fetch", "origin", base, "pull/%d/head" % got],
+                   diff_argv=["git", "diff", "%s...%s" % (base, head)],
+                   untrusted_text_fields=[])
 
 
 # ---------------------------------------------------------------------------
@@ -282,11 +321,21 @@ MERGE_METHOD_QUERY = """query($owner: String!, $name: String!) {
     squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed
     defaultBranchRef {
       name
-      target { ... on Commit { history(first: 30) { nodes {
-        message parents(first: 2) { totalCount } committer { name email } } } } }
+      target { ... on Commit { oid history(first: 100) { nodes {
+        oid message parents(first: 2) { totalCount nodes { oid } } committer { name email }
+        associatedPullRequests(first: 1) { nodes { mergeCommit { oid } } } } } } }
     }
   }
 }"""
+
+
+def _is_pr_merge_commit(node):
+    """True when the commit's associated PR records this very commit as its merge commit."""
+    try:
+        merge_oid = node["associatedPullRequests"]["nodes"][0]["mergeCommit"]["oid"]
+    except (KeyError, IndexError, TypeError):
+        return False
+    return isinstance(merge_oid, str) and merge_oid == node.get("oid")
 
 
 def _subject(message):
@@ -309,15 +358,15 @@ def build_merge_method(data):
     if not all(isinstance(v, bool) for v in raw.values()):
         raise InputError("could not read the repository's allowed merge methods")
     ref = data.get("defaultBranchRef") or {}
-    nodes = (((ref.get("target") or {}).get("history") or {}).get("nodes")) or []
+    target = ref.get("target") if isinstance(ref.get("target"), dict) else {}
+    nodes = ((target.get("history") or {}).get("nodes")) or []
     history = []
-    for node in nodes:
-        if not isinstance(node, dict):
-            continue
+    for node in rules.first_parent_chain(target.get("oid"), nodes):
         parents = _int((node.get("parents") or {}).get("totalCount")) or 0
         committer = node.get("committer") if isinstance(node.get("committer"), dict) else {}
         history.append(rules.classify_commit(parents, _subject(node.get("message")),
-                                             committer.get("name"), committer.get("email")))
+                                             committer.get("name"), committer.get("email"),
+                                             _is_pr_merge_commit(node)))
     method, basis, findings, counts = rules.merge_method(raw, history)
     flag = {"squash": "--squash", "merge": "--merge", "rebase": "--rebase"}.get(method)
     return _report("merge-method", findings, method=method, flag=flag, basis=basis, allowed=raw,

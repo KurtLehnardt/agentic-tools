@@ -141,6 +141,12 @@ class FindingsFilterTest(unittest.TestCase):
         result = rules.filter_findings([f("critical", location="a.ts#L41")], "medium")
         self.assertEqual(len(result["kept"]), 1)
 
+    def test_original_range_is_kept_as_location_raw(self):
+        kept = rules.filter_findings([f("high", location="a.ts:41–52")], "medium")["kept"][0]
+        self.assertEqual((kept["location"], kept["location_raw"]), ("a.ts:41", "a.ts:41–52"))
+        kept = rules.filter_findings([f("high", location=None, file="b.ts", line=3)], "medium")["kept"][0]
+        self.assertNotIn("location_raw", kept)
+
     def test_sloppy_location_falls_back_to_file_and_line(self):
         for line in (41, "41", "L41"):
             result = rules.filter_findings([f("high", location="around a.ts", file="a.ts", line=line)], "medium")
@@ -153,6 +159,10 @@ class FindingsFilterTest(unittest.TestCase):
                 result = rules.filter_findings([item], "medium")
                 self.assertEqual(len(result["kept"]), 1)
                 self.assertEqual(result["kept"][0]["scenario"], "empty input crashes")
+        # An empty "scenario" key does not hide a usable alias, and the output carries it.
+        empty_main = {"severity": "high", "location": "a.ts:1", "scenario": "", "failure_scenario": "crash on null"}
+        kept = rules.filter_findings([empty_main], "medium")["kept"]
+        self.assertEqual(kept[0]["scenario"], "crash on null")
         blank = {"severity": "high", "location": "a.ts:1", "failure_scenario": " ", "description": ""}
         self.assertEqual(len(rules.filter_findings([blank], "medium")["dropped"]), 1)
 
@@ -311,11 +321,13 @@ class CiGateTest(unittest.TestCase):
 class MergeMethodTest(unittest.TestCase):
     def test_classify(self):
         self.assertEqual(rules.classify_commit(2, "Merge pull request #3 from x"), "merge")
-        self.assertEqual(rules.classify_commit(1, "feat: thing (#42)"), "squash")
-        self.assertEqual(rules.classify_commit(1, "feat: thing (#42) "), "squash")
-        self.assertIsNone(rules.classify_commit(1, "feat: thing"))
-        self.assertIsNone(rules.classify_commit(1, "(#42) feat: thing"))
-        self.assertIsNone(rules.classify_commit(0, "root (#1)"))
+        self.assertEqual(rules.classify_commit(1, "feat: thing (#42)", is_pr_merge_commit=True), "squash")
+        self.assertEqual(rules.classify_commit(1, "feat: thing (#42) ", is_pr_merge_commit=True), "squash")
+        # Without its PR recording it as the merge commit, a commit gives no signal.
+        self.assertIsNone(rules.classify_commit(1, "feat: thing (#42)"))
+        self.assertIsNone(rules.classify_commit(1, "feat: thing", is_pr_merge_commit=True))
+        self.assertIsNone(rules.classify_commit(1, "(#42) feat: thing", is_pr_merge_commit=True))
+        self.assertIsNone(rules.classify_commit(0, "root (#1)", is_pr_merge_commit=True))
         self.assertIsNone(rules.classify_commit(1, None))
 
     def test_only_one_allowed(self):
@@ -356,29 +368,44 @@ class MergeMethodTest(unittest.TestCase):
 
     def test_repo_styles(self):
         allowed = {"squash": True, "merge": True, "rebase": True}
-        gh = ("GitHub", "noreply@github.com")
+        web = ("GitHub", "noreply@github.com")
         me = ("Dev", "dev@example.invalid")
-        rebase_repo = [(1, "fix: b", *gh), (1, "feat: a", *gh), (1, "chore: c", *gh)]
-        squash_repo = [(1, "fix: b (#9)", *gh), (1, "feat: a (#8)", *gh)]
-        merge_repo = [(2, "Merge pull request #9 from x/y", *gh), (1, "feat: inner", *me),
-                      (2, "Merge pull request #8 from x/z", *gh)]
-        mixed = [(1, "fix: b (#9)", *gh), (2, "Merge pull request #8", *gh), (1, "docs: x", *gh),
-                 (1, "feat: a (#7)", *gh)]
-        direct_pushes = [(1, "fix: b", *me), (1, "feat: a", *me)]
+        rebase_repo = [(1, "fix: b", *web, True), (1, "feat: a", *web, True), (1, "chore: c", *web, True)]
+        squash_repo = [(1, "fix: b (#9)", *web, True), (1, "feat: a (#8)", *web, True)]
+        merge_repo = [(2, "Merge pull request #9 from x/y", *web, True),
+                      (2, "Merge pull request #8 from x/z", *web, True)]
+        mixed = [(1, "fix: b (#9)", *web, True), (2, "Merge pull request #8", *web, True),
+                 (1, "docs: x", *web, True), (1, "feat: a (#7)", *web, True)]
+        direct_pushes = [(1, "fix: b", *me, False), (1, "feat: a", *me, False)]
+        unassociated_web = [(1, "Update README.md", *web, False), (1, "Apply suggestions", *web, False)]
         cases = [(rebase_repo, "rebase", "history"), (squash_repo, "squash", "history"),
                  (merge_repo, "merge", "history"), (mixed, "squash", "history"),
-                 (direct_pushes, None, "indeterminate")]
+                 (direct_pushes, None, "indeterminate"), (unassociated_web, None, "indeterminate")]
         for commits, expect, basis in cases:
-            with self.subTest(expect=expect):
+            with self.subTest(expect=expect, commits=commits[0][1]):
                 method, got_basis, _, _ = rules.merge_method(allowed, self._classified(commits))
                 self.assertEqual((method, got_basis), (expect, basis))
 
     def test_classify_rebase(self):
-        self.assertEqual(rules.classify_commit(1, "feat: a", "GitHub", "noreply@github.com"), "rebase")
-        self.assertIsNone(rules.classify_commit(1, "feat: a", "GitHub", "other@example.invalid"))
-        self.assertIsNone(rules.classify_commit(1, "feat: a", "Dev", "noreply@github.com"))
-        self.assertEqual(rules.classify_commit(1, "feat: a (#3)", "GitHub", "noreply@github.com"), "squash")
-        self.assertEqual(rules.classify_commit(2, "Merge", "GitHub", "noreply@github.com"), "merge")
+        web = ("GitHub", "noreply@github.com")
+        self.assertEqual(rules.classify_commit(1, "feat: a", *web, True), "rebase")
+        self.assertIsNone(rules.classify_commit(1, "feat: a", *web, False))
+        self.assertIsNone(rules.classify_commit(1, "feat: a", "GitHub", "other@example.invalid", True))
+        self.assertIsNone(rules.classify_commit(1, "feat: a", "Dev", "noreply@github.com", True))
+        self.assertEqual(rules.classify_commit(1, "feat: a (#3)", *web, True), "squash")
+        self.assertEqual(rules.classify_commit(2, "Merge", *web, False), "merge")
+
+    def test_first_parent_chain(self):
+        def node(oid, *parents):
+            return {"oid": oid, "parents": {"totalCount": len(parents), "nodes": [{"oid": p} for p in parents]}}
+        # git-log order mixes in b1 and b2 from the merged branch (second parent of m1).
+        nodes = [node("m1", "c0", "b2"), node("b2", "b1"), node("b1", "c0"), node("c0", "r"), node("r")]
+        self.assertEqual([n["oid"] for n in rules.first_parent_chain("m1", nodes)], ["m1", "c0", "r"])
+        self.assertEqual([n["oid"] for n in rules.first_parent_chain("m1", nodes, limit=2)], ["m1", "c0"])
+        self.assertEqual(rules.first_parent_chain("missing", nodes), [])
+        self.assertEqual(rules.first_parent_chain(None, nodes), [])
+        loop = [node("a", "b"), node("b", "a")]
+        self.assertEqual([n["oid"] for n in rules.first_parent_chain("a", loop)], ["a", "b"])
 
     def test_disallowed_history_ignored(self):
         method, basis, _, _ = rules.merge_method({"squash": True, "merge": False, "rebase": True},

@@ -160,9 +160,11 @@ def filter_findings(items, minimum=DEFAULT_MIN):
                                      "scenario. Send it back to the critic to restate; do not treat the PR "
                                      "as clean.", finding_id=fid, severity_of_finding=item["severity"]))
             continue
+        if "location" in item:
+            # Keep the critic's original text (for example a range) next to the normalised form.
+            out["location_raw"] = item["location"]
         out["location"] = location
-        if "scenario" not in out:
-            out["scenario"] = scenario
+        out["scenario"] = scenario
         if in_scope:
             kept.append(out)
         else:
@@ -326,17 +328,49 @@ _SQUASH_SUBJECT_RE = re.compile(r"\(#[1-9][0-9]{0,9}\)\s*\Z")
 GITHUB_COMMITTER = ("GitHub", "noreply@github.com")
 
 
-def classify_commit(parent_count, subject, committer_name=None, committer_email=None):
-    """Classify one default-branch commit as merge, squash, rebase, or None.
+FIRST_PARENT_LIMIT = 30
+
+
+def first_parent_chain(target_oid, nodes, limit=FIRST_PARENT_LIMIT):
+    """Walk the first-parent chain from ``target_oid`` through ``nodes``.
+
+    ``nodes`` is GraphQL commit history in git-log order, which also contains
+    commits from PR branches reached through a merge commit's second parent.
+    Only commits on the first-parent chain were made on the default branch, so
+    only they say how PRs were merged. Returns up to ``limit`` nodes, newest
+    first, and stops at a commit outside ``nodes`` or at a repeat.
+    """
+    by_oid = {}
+    for node in nodes or []:
+        if isinstance(node, dict) and isinstance(node.get("oid"), str):
+            by_oid.setdefault(node["oid"], node)
+    chain, seen = [], set()
+    current = target_oid
+    while isinstance(current, str) and current in by_oid and current not in seen and len(chain) < limit:
+        seen.add(current)
+        node = by_oid[current]
+        chain.append(node)
+        parents = ((node.get("parents") or {}).get("nodes")) or []
+        first = parents[0] if parents and isinstance(parents[0], dict) else {}
+        current = first.get("oid")
+    return chain
+
+
+def classify_commit(parent_count, subject, committer_name=None, committer_email=None,
+                    is_pr_merge_commit=False):
+    """Classify one first-parent default-branch commit as merge, squash, rebase, or None.
 
     - Two or more parents: a merge commit.
-    - One parent and a subject ending in "(#N)": a squash merge.
-    - One parent, no "(#N)", and GitHub as the committer: a rebase merge.
-    - Anything else (a direct push, a local merge pushed by hand) gives no signal.
+    - One parent that is its PR's merge commit (``is_pr_merge_commit``) and a
+      subject ending in "(#N)": a squash merge.
+    - One parent that is its PR's merge commit, no "(#N)", and GitHub as the
+      committer: a rebase merge.
+    - Anything else (a direct push, a commit with no associated PR, a commit
+      that is not the PR's recorded merge commit) gives no signal.
     """
     if parent_count >= 2:
         return "merge"
-    if parent_count != 1:
+    if parent_count != 1 or not is_pr_merge_commit:
         return None
     if isinstance(subject, str) and _SQUASH_SUBJECT_RE.search(subject):
         return "squash"

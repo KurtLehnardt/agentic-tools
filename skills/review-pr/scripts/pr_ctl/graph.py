@@ -96,9 +96,9 @@ def merge_order(prs, default_branch, extra_depends=(), complete=True):
     dependency on an unknown PR may be on an open PR that was not read.
 
     Returns a dict with ``order``, ``cycles``, ``blocked_by_cycle``,
-    ``depends_on`` (number -> list of {"pr", "kind"}), ``retarget`` (numbers
-    whose base must be updated to the default branch once the PR providing it
-    merges), and ``findings``.
+    ``depends_on`` (number -> list of {"pr", "kind"}), ``retarget`` (number ->
+    {"after_merge_of", "new_base"}: once the providing PR merges, this PR's
+    base becomes the providing PR's base), and ``findings``.
     """
     numbers = sorted(p["number"] for p in prs)
     open_set = set(numbers)
@@ -111,7 +111,11 @@ def merge_order(prs, default_branch, extra_depends=(), complete=True):
         if not p.get("cross_repo") and p.get("head") != default_branch:
             heads.setdefault(p.get("head"), []).append(p["number"])
 
-    retarget = []
+    targeting = {}
+    for p in prs:
+        targeting[p.get("base")] = targeting.get(p.get("base"), 0) + 1
+
+    retarget = {}
     for n in numbers:
         p = by_number[n]
         if p.get("base") == default_branch:
@@ -119,8 +123,16 @@ def merge_order(prs, default_branch, extra_depends=(), complete=True):
         providers = [b for b in heads.get(p.get("base"), []) if b != n]
         for b in providers:
             edges[n][b] = "base"
-        if providers:
-            retarget.append(n)
+        if len(providers) == 1 and targeting[p.get("base")] == 1:
+            # A short-lived stacked branch: after the providing PR merges, this PR
+            # moves to the providing PR's own base (GitHub does this itself when
+            # the merged head branch is deleted).
+            retarget[n] = {"after_merge_of": providers[0], "new_base": by_number[providers[0]].get("base")}
+        elif providers:
+            out.append(finding("INV-RETARGET-001", "warning",
+                               "PR targets the head of another open PR that is shared with other PRs or "
+                               "provided by several PRs, so it is likely long-lived. Do not retarget it; "
+                               "ask the user.", pr=n, providers=providers))
         elif p.get("base") != default_branch:
             out.append(finding("INV-BASE-001", "warning",
                                "PR targets a branch that is neither the default branch nor the head of an "

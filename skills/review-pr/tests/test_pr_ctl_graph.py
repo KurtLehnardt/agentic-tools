@@ -56,7 +56,7 @@ class MergeOrderTest(unittest.TestCase):
         self.assertEqual(result["order"], [10, 20, 30])
         self.assertEqual(result["depends_on"][30], [{"pr": 20, "kind": "base"}])
         self.assertEqual(result["depends_on"][20], [{"pr": 10, "kind": "declared"}])
-        self.assertEqual(result["retarget"], [30])
+        self.assertEqual(result["retarget"], {30: {"after_merge_of": 20, "new_base": "main"}})
 
     def test_dependency_beats_number_order(self):
         prs = [pr(1, "a", declared=[2]), pr(2, "b")]
@@ -110,7 +110,7 @@ class MergeOrderTest(unittest.TestCase):
         prs = [pr(5, "main", base="production"), pr(12, "feat/a"), pr(14, "feat/b")]
         result = graph.merge_order(prs, "main")
         self.assertEqual(result["order"], [5, 12, 14])
-        self.assertEqual(result["retarget"], [])
+        self.assertEqual(result["retarget"], {})
         self.assertEqual(result["depends_on"], {5: [], 12: [], 14: []})
         self.assertEqual(result["cycles"], [])
 
@@ -121,7 +121,29 @@ class MergeOrderTest(unittest.TestCase):
         self.assertEqual(result["cycles"], [])
         self.assertEqual(result["blocked_by_cycle"], [])
         self.assertEqual(result["order"], [12, 14, 5, 20])
-        self.assertEqual(result["retarget"], [])
+        self.assertEqual(result["retarget"], {})
+
+    def test_long_lived_branch_is_not_retargeted(self):
+        # develop -> main (#5), with #7 and #8 both targeting develop.
+        prs = [pr(5, "develop"), pr(7, "feat/a", base="develop"), pr(8, "feat/b", base="develop")]
+        result = graph.merge_order(prs, "main")
+        self.assertEqual(result["retarget"], {})
+        self.assertEqual([f["pr"] for f in result["findings"] if f["id"] == "INV-RETARGET-001"], [7, 8])
+        # The order still waits for develop to merge first.
+        self.assertEqual(result["order"], [5, 7, 8])
+
+    def test_stack_retargets_to_the_providing_prs_base(self):
+        # feat1 -> develop (#10), feat2 -> feat1 (#11): #11 moves to develop, not main.
+        prs = [pr(10, "feat1", base="develop"), pr(11, "feat2", base="feat1")]
+        result = graph.merge_order(prs, "main")
+        self.assertEqual(result["retarget"], {11: {"after_merge_of": 10, "new_base": "develop"}})
+        self.assertEqual(result["order"], [10, 11])
+
+    def test_several_providers_warn(self):
+        prs = [pr(1, "shared"), pr(2, "shared", base="release"), pr(3, "x", base="shared")]
+        result = graph.merge_order(prs, "main")
+        self.assertNotIn(3, result["retarget"])
+        self.assertIn("INV-RETARGET-001", ids(result["findings"]))
 
     def test_pr_targeting_default_never_gets_a_base_edge(self):
         # Even if another open PR somehow has the default branch as its head.
