@@ -73,7 +73,7 @@ An ordered list of tasks in the task manifest schema from SKILL.md Phase 4 (`tas
 - File paths are repository-relative with `/` separators. They are normalised (`./src/a.ts` and `src//a.ts` both become `src/a.ts`) before comparison. An absolute path, a `..` segment, or a backslash is bad input.
 - `infra` (optional boolean): marks a Phase 1 INFRA step. It exempts the step from `LP-COVERAGE-003` in the `plan` phase only. In the `manifest` phase every task must carry a requirement id.
 - `turn_budget` (optional positive integer), `description` and `branch` (optional strings).
-- Other manifest keys (`model`, `worktree`, `diff_base`, ...) are ignored.
+- Other manifest keys (`model`, `worktree`, `diff_base`, `steps`, ...) are ignored.
 
 ### Output
 
