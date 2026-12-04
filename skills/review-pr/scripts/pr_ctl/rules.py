@@ -52,28 +52,45 @@ def severity_at_or_above(severity, minimum):
 # ---------------------------------------------------------------------------
 # findings filter
 
-# "path:line" or "path:line-line". The path is any non-empty text without a
-# newline; the last ":<digits>" is the line.
-LOCATION_RE = re.compile(r"\A(?P<file>[^\r\n]*\S):(?P<line>[1-9][0-9]{0,8})(?:-(?P<end>[1-9][0-9]{0,8}))?\Z")
+# Accepted location forms (the file is any non-empty text without a newline):
+#   path:41  path:L41  path#L41  path:41-52 (hyphen, en dash, or em dash)
+#   path:41,52  path:41:7 (line:col)  path#L41-L52
+# The location is normalised to "path:41", the first line.
+LOCATION_RE = re.compile(
+    "\\A(?P<file>[^\\r\\n]*?\\S)(?::L?|#L)(?P<line>[1-9][0-9]{0,8})"
+    "(?:\\s*(?:[-,:\u2013\u2014])\\s*L?[0-9]{1,9})?\\Z")
+LINE_RE = re.compile(r"\A[1-9][0-9]{0,8}\Z")
 MAX_FINDINGS = 10000
+SCENARIO_KEYS = ("scenario", "failure_scenario", "description")
 
 
 def _location(item):
-    """Return "file:line" for a finding, or None when it has no usable location."""
+    """Return "file:line" for a finding, or None when it has no usable location.
+
+    A malformed ``location`` falls back to separate ``file`` and ``line`` fields.
+    """
     loc = item.get("location")
     if isinstance(loc, str):
         match = LOCATION_RE.match(loc.strip())
         if match:
             return "%s:%s" % (match.group("file"), match.group("line"))
-        return None
     path, line = item.get("file"), item.get("line")
     if isinstance(path, str) and path.strip() and "\n" not in path and "\r" not in path:
         if isinstance(line, bool):
             return None
         if isinstance(line, int) and line >= 1:
             return "%s:%d" % (path.strip(), line)
-        if isinstance(line, str) and re.match(r"\A[1-9][0-9]{0,8}\Z", line.strip()):
-            return "%s:%s" % (path.strip(), line.strip())
+        if isinstance(line, str) and LINE_RE.match(line.strip().lstrip("L")):
+            return "%s:%s" % (path.strip(), line.strip().lstrip("L"))
+    return None
+
+
+def _scenario(item):
+    """The failure scenario under its own key or an accepted alias, or None."""
+    for key in SCENARIO_KEYS:
+        value = item.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
     return None
 
 
@@ -105,7 +122,9 @@ def filter_findings(items, minimum=DEFAULT_MIN):
     """Split validated findings into kept, skipped, and dropped.
 
     - dropped: no usable file:line, or no failure scenario ("A finding without a
-      failure scenario is discarded."). Dropping wins over the severity filter.
+      failure scenario is discarded."). Dropping wins over the severity filter,
+      but a dropped finding at or above --min adds the error FF-DROP-003, so a
+      formatting slip can never make the PR look clean.
     - kept: at or above --min. These must be fixed.
     - skipped: below --min. Reported, not fixed.
 
@@ -120,23 +139,31 @@ def filter_findings(items, minimum=DEFAULT_MIN):
         out = dict(item)
         out["id"] = fid
         location = _location(item)
-        scenario = item.get("scenario")
-        has_scenario = isinstance(scenario, str) and scenario.strip() != ""
+        scenario = _scenario(item)
         reasons = []
         if location is None:
             reasons.append("FF-DROP-001")
             notes.append(finding("FF-DROP-001", "warning",
                                  "Finding has no file:line location and was discarded.", finding_id=fid))
-        if not has_scenario:
+        if scenario is None:
             reasons.append("FF-DROP-002")
             notes.append(finding("FF-DROP-002", "warning",
                                  "Finding has no failure scenario and was discarded.", finding_id=fid))
+        in_scope = severity_at_or_above(item["severity"], minimum)
         if reasons:
             out["dropped_because"] = reasons
+            out["at_or_above_min"] = in_scope
             dropped.append(out)
+            if in_scope:
+                notes.append(finding("FF-DROP-003", "error",
+                                     "A finding at or above --min was discarded for a missing location or "
+                                     "scenario. Send it back to the critic to restate; do not treat the PR "
+                                     "as clean.", finding_id=fid, severity_of_finding=item["severity"]))
             continue
         out["location"] = location
-        if severity_at_or_above(item["severity"], minimum):
+        if "scenario" not in out:
+            out["scenario"] = scenario
+        if in_scope:
             kept.append(out)
         else:
             skipped.append(out)
@@ -159,6 +186,11 @@ def active_changes_requested(reviews):
     standing. Reviews are taken in list order (gh returns them oldest first),
     so a later APPROVED or DISMISSED review clears an earlier request. Logins
     ending in "[bot]" are not human.
+
+    Limit: ``gh pr view --json reviews`` gives only the login, and bot apps
+    usually appear without the "[bot]" suffix there (for example
+    "coderabbitai"). Such a bot's request is therefore treated as human. That
+    errs toward refusing, and the user can tell the skill to proceed.
     """
     latest = {}
     for review in reviews or []:
@@ -290,20 +322,26 @@ CI_ACTIONS = {"pass": "proceed", "fail": "stop", "pending": "wait", "none": "war
 
 METHODS = ("squash", "merge", "rebase")
 _SQUASH_SUBJECT_RE = re.compile(r"\(#[1-9][0-9]{0,9}\)\s*\Z")
-GITHUB_DEFAULT_METHOD = "merge"
+# GitHub is the committer of every commit its merge button creates.
+GITHUB_COMMITTER = ("GitHub", "noreply@github.com")
 
 
-def classify_commit(parent_count, subject):
-    """Classify one default-branch commit as merge, squash, or None (no signal).
+def classify_commit(parent_count, subject, committer_name=None, committer_email=None):
+    """Classify one default-branch commit as merge, squash, rebase, or None.
 
-    A commit with two or more parents is a merge commit. A single-parent commit
-    whose subject ends in "(#N)" is a squash merge. Anything else (a rebase
-    merge or a direct push look the same) gives no signal.
+    - Two or more parents: a merge commit.
+    - One parent and a subject ending in "(#N)": a squash merge.
+    - One parent, no "(#N)", and GitHub as the committer: a rebase merge.
+    - Anything else (a direct push, a local merge pushed by hand) gives no signal.
     """
     if parent_count >= 2:
         return "merge"
-    if parent_count == 1 and isinstance(subject, str) and _SQUASH_SUBJECT_RE.search(subject):
+    if parent_count != 1:
+        return None
+    if isinstance(subject, str) and _SQUASH_SUBJECT_RE.search(subject):
         return "squash"
+    if (committer_name, committer_email) == GITHUB_COMMITTER:
+        return "rebase"
     return None
 
 
@@ -311,15 +349,15 @@ def merge_method(allowed, history):
     """Pick the merge method.
 
     ``allowed`` maps method -> bool from the repo settings. ``history`` is a
-    list of classifications (merge, squash, or None), newest first.
+    list of classifications (merge, squash, rebase, or None), newest first.
 
-    - No method allowed: error, no method.
+    - No method allowed: error MM-NONE-001, no method.
     - Exactly one allowed: use it.
-    - Several allowed: prefer what recent history shows, counting only allowed
-      methods. A tie goes to the method of the newest classified commit.
-    - Several allowed and no usable history: GitHub's own default button,
-      "merge" when it is allowed, otherwise the first allowed in squash, rebase
-      order. This last case is not in the skill text and is flagged.
+    - Several allowed: the allowed method recent history shows most. A tie goes
+      to the method of the newest classified commit.
+    - Several allowed and no history signal for any allowed method: error
+      MM-INDETERMINATE-001, no method. The skill text does not say what to do
+      here, so the tool never guesses; the caller reports it and pauses.
     """
     allowed_list = [m for m in METHODS if allowed.get(m) is True]
     counts = {m: 0 for m in METHODS}
@@ -330,10 +368,11 @@ def merge_method(allowed, history):
             if newest is None and kind in allowed_list:
                 newest = kind
     out = []
-    ignored = [m for m in ("merge", "squash") if counts[m] and m not in allowed_list]
-    for m in ignored:
-        out.append(finding("MM-HISTORY-002", "info",
-                           "Recent history shows a method the repo no longer allows; it was ignored.", method=m))
+    for m in METHODS:
+        if counts[m] and m not in allowed_list:
+            out.append(finding("MM-HISTORY-002", "info",
+                               "Recent history shows a method the repo no longer allows; it was ignored.",
+                               method=m))
     if not allowed_list:
         out.append(finding("MM-NONE-001", "error", "The repository allows no merge method."))
         return None, "none_allowed", out, counts
@@ -344,11 +383,10 @@ def merge_method(allowed, history):
         leaders = [m for m in allowed_list if counts[m] == best]
         chosen = leaders[0] if len(leaders) == 1 else newest
         return chosen, "history", out, counts
-    chosen = GITHUB_DEFAULT_METHOD if GITHUB_DEFAULT_METHOD in allowed_list else allowed_list[0]
-    out.append(finding("MM-DEFAULT-001", "warning",
-                       "Several methods are allowed and recent history gives no signal; "
-                       "fell back to GitHub's default order.", method=chosen))
-    return chosen, "default", out, counts
+    out.append(finding("MM-INDETERMINATE-001", "error",
+                       "Several merge methods are allowed and recent history shows none of them. "
+                       "Report this to the user and pause; do not merge with a guessed method."))
+    return None, "indeterminate", out, counts
 
 
 # ---------------------------------------------------------------------------

@@ -113,8 +113,9 @@ def build_parser():
 
     th = sub.add_parser("threshold", help="review-prs Phase 0 threshold resolution and the Phase 2 decision.")
     th.add_argument("--request", help="Threshold the user stated in the request, if any.")
-    th.add_argument("--config", default=".claude/review-prs/config.json",
-                    help="Project config path (default: %(default)s).")
+    th.add_argument("--config",
+                    help=("Absolute path to the project config. Default: .claude/review-prs/config.json "
+                          "under the repository root found above the current directory."))
     th.add_argument("--score", help="A reviewer's 1-10 score to decide MERGE or BLOCK against the threshold.")
     _common(th, needs_repo=False)
     th.set_defaults(func=_cmd_threshold)
@@ -149,7 +150,7 @@ def _cmd_threshold(args):
     return commands.threshold(args.request, args.config, args.score)
 
 
-_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f  ‪-‮⁦-⁩]")
+_CONTROL_RE = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u061c\\u200b-\\u200f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069\\ufeff]")
 
 
 def safe(value, limit=200):

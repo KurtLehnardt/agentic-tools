@@ -165,7 +165,8 @@ def build_inventory(data, depends=()):
             "INV-INCOMPLETE-001", "error",
             "More than 100 PRs are open; only the oldest 100 were read, so the merge order is incomplete.",
             total=total, read=len(prs)))
-    order = graph.merge_order(prs, default_branch, depends)
+    complete = not findings
+    order = graph.merge_order(prs, default_branch, depends, complete=complete)
     findings.extend(order["findings"])
     for p in prs:
         if p["draft"]:
@@ -184,7 +185,7 @@ def build_inventory(data, depends=()):
         del p["declared"]
     return _report("inventory", findings,
                    repo=_str(data.get("nameWithOwner")), default_branch=default_branch,
-                   complete=not any(f["id"] == "INV-INCOMPLETE-001" for f in findings),
+                   complete=complete,
                    merge_order=order["order"], cycles=order["cycles"],
                    blocked_by_cycle=order["blocked_by_cycle"], prs=prs,
                    untrusted_text_fields=["repo", "default_branch", "prs[].title", "prs[].url",
@@ -238,10 +239,12 @@ def findings_filter(path, minimum):
     report = _report("findings-filter", result["findings"], min=minimum,
                      kept=result["kept"], skipped=result["skipped"], dropped=result["dropped"],
                      summary={"input": len(items), "kept": len(result["kept"]),
-                              "skipped": len(result["skipped"]), "dropped": len(result["dropped"])},
-                     untrusted_text_fields=["kept[]", "skipped[]", "dropped[]"])
-    # ok means "nothing at or above --min is left to fix".
-    report["ok"] = not result["kept"]
+                              "skipped": len(result["skipped"]), "dropped": len(result["dropped"]),
+                              "dropped_at_or_above_min": sum(1 for d in result["dropped"] if d["at_or_above_min"])},
+                     untrusted_text_fields=["kept[]", "skipped[]", "dropped[]", "findings[].finding_id"])
+    # ok means: nothing at or above --min is left to fix, and nothing at or above
+    # --min was discarded for a formatting slip (FF-DROP-003).
+    report["ok"] = not result["kept"] and not rules.has_errors(result["findings"])
     return report
 
 
@@ -279,10 +282,19 @@ MERGE_METHOD_QUERY = """query($owner: String!, $name: String!) {
     squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed
     defaultBranchRef {
       name
-      target { ... on Commit { history(first: 30) { nodes { messageHeadline parents(first: 2) { totalCount } } } } }
+      target { ... on Commit { history(first: 30) { nodes {
+        message parents(first: 2) { totalCount } committer { name email } } } } }
     }
   }
 }"""
+
+
+def _subject(message):
+    """The first line of a commit message. GitHub's messageHeadline is cut at about
+    70 characters with an ellipsis, which would hide a trailing "(#N)"."""
+    if not isinstance(message, str):
+        return None
+    return message.split("\n", 1)[0].rstrip("\r")
 
 
 def merge_method(repo=None, timeout=gh.DEFAULT_TIMEOUT):
@@ -303,12 +315,14 @@ def build_merge_method(data):
         if not isinstance(node, dict):
             continue
         parents = _int((node.get("parents") or {}).get("totalCount")) or 0
-        history.append(rules.classify_commit(parents, node.get("messageHeadline")))
+        committer = node.get("committer") if isinstance(node.get("committer"), dict) else {}
+        history.append(rules.classify_commit(parents, _subject(node.get("message")),
+                                             committer.get("name"), committer.get("email")))
     method, basis, findings, counts = rules.merge_method(raw, history)
     flag = {"squash": "--squash", "merge": "--merge", "rebase": "--rebase"}.get(method)
     return _report("merge-method", findings, method=method, flag=flag, basis=basis, allowed=raw,
                    history={"commits": len(history), "merge": counts["merge"], "squash": counts["squash"],
-                            "unclassified": sum(1 for h in history if h is None)},
+                            "rebase": counts["rebase"], "unclassified": sum(1 for h in history if h is None)},
                    untrusted_text_fields=[])
 
 
@@ -381,12 +395,50 @@ def _write_chunk(out_dir, index, data):
 # threshold
 
 
-def threshold(request_value=None, config_path=None, score=None):
+CONFIG_RELATIVE = os.path.join(".claude", "review-prs", "config.json")
+
+
+def find_repo_root(start):
+    """The nearest directory at or above ``start`` that holds a .git entry, or None."""
+    current = os.path.abspath(start)
+    while True:
+        if os.path.lexists(os.path.join(current, ".git")):
+            return current
+        parent = os.path.dirname(current)
+        if parent == current:
+            return None
+        current = parent
+
+
+def threshold(request_value=None, config_path=None, score=None, cwd=None):
+    """Resolve the threshold. The config is found from the repository root, not the cwd.
+
+    ``config_path``, when given, must be absolute. Otherwise the config is
+    <repository root>/.claude/review-prs/config.json, where the root is the
+    nearest directory at or above ``cwd`` that holds a .git entry.
+    """
+    findings = []
+    if config_path is not None:
+        if not os.path.isabs(config_path):
+            raise InputError("--config must be an absolute path")
+    else:
+        repo_root = find_repo_root(cwd or os.getcwd())
+        if repo_root is not None:
+            config_path = os.path.join(repo_root, CONFIG_RELATIVE)
     config, present = None, False
-    if request_value is None and config_path is not None and os.path.exists(config_path):
-        config, present = read_json_file(config_path, "config file"), True
-    value, source, findings = rules.resolve_threshold(request_value, config, present)
-    fields = {"threshold": value, "source": source}
+    if request_value is None:
+        if config_path is None:
+            findings.append(rules.finding("TH-CONFIG-003", "warning",
+                                          "No repository root was found above the current directory, so no "
+                                          "config file was read. Pass --config with an absolute path."))
+        elif os.path.exists(config_path):
+            config, present = read_json_file(config_path, "config file"), True
+        else:
+            findings.append(rules.finding("TH-CONFIG-002", "warning",
+                                          "No config file was found at config_path."))
+    value, source, more = rules.resolve_threshold(request_value, config, present)
+    findings.extend(more)
+    fields = {"threshold": value, "source": source, "config_path": config_path}
     if score is not None:
         parsed = rules.parse_score(score)
         fields.update(score=parsed, decision=rules.score_decision(parsed, value))

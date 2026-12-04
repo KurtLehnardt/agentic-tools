@@ -105,12 +105,56 @@ class FindingsFilterTest(unittest.TestCase):
         self.assertEqual(result["dropped"][1]["dropped_because"], ["FF-DROP-002"])
         self.assertEqual([x["location"] for x in result["kept"]], ["src/b.ts:7"])
         self.assertEqual([x["location"] for x in result["skipped"]], ["src/c.ts:3"])
-        self.assertEqual(sorted(set(ids(result["findings"]))), ["FF-DROP-001", "FF-DROP-002"])
+        self.assertEqual(sorted(set(ids(result["findings"]))), ["FF-DROP-001", "FF-DROP-002", "FF-DROP-003"])
+        # Every dropped finding here is at or above medium, so each one is an error.
+        self.assertEqual([x["finding_id"] for x in result["findings"] if x["id"] == "FF-DROP-003"],
+                         ["F-001", "F-002", "F-003", "F-004", "F-006", "F-008"])
+        self.assertTrue(all(d["at_or_above_min"] for d in result["dropped"]))
+        self.assertTrue(rules.has_errors(result["findings"]))
 
-    def test_dropping_wins_over_severity(self):
+    def test_dropping_wins_over_severity_but_is_an_error_in_scope(self):
         result = rules.filter_findings([f("critical", scenario="")], "low")
         self.assertEqual(result["kept"], [])
         self.assertEqual(len(result["dropped"]), 1)
+        self.assertIn("FF-DROP-003", ids(result["findings"]))
+
+    def test_dropped_below_min_is_only_a_warning(self):
+        result = rules.filter_findings([f("low", location="nowhere")], "medium")
+        self.assertEqual(ids(result["findings"]), ["FF-DROP-001"])
+        self.assertFalse(rules.has_errors(result["findings"]))
+        self.assertFalse(result["dropped"][0]["at_or_above_min"])
+
+    def test_location_forms(self):
+        forms = {"a.ts:41": "a.ts:41", "a.ts:L41": "a.ts:41", "a.ts#L41": "a.ts:41", "a.ts:41-52": "a.ts:41",
+                 "a.ts:41\u201352": "a.ts:41", "a.ts:41\u201452": "a.ts:41", "a.ts:41,52": "a.ts:41",
+                 "a.ts:41:7": "a.ts:41", "a.ts#L41-L52": "a.ts:41", "src/x y.py:3": "src/x y.py:3",
+                 "C:/w/x.ts:3": "C:/w/x.ts:3"}
+        for given, expect in forms.items():
+            with self.subTest(given=given):
+                result = rules.filter_findings([f("critical", location=given)], "medium")
+                self.assertEqual([x["location"] for x in result["kept"]], [expect])
+        for bad in ("a.ts", "a.ts:0", "a.ts:41-", ":41", "a.ts:x", "a.ts#41"):
+            with self.subTest(bad=bad):
+                self.assertEqual(len(rules.filter_findings([f("critical", location=bad)], "medium")["dropped"]), 1)
+
+    def test_critical_at_hash_line_is_kept(self):
+        result = rules.filter_findings([f("critical", location="a.ts#L41")], "medium")
+        self.assertEqual(len(result["kept"]), 1)
+
+    def test_sloppy_location_falls_back_to_file_and_line(self):
+        for line in (41, "41", "L41"):
+            result = rules.filter_findings([f("high", location="around a.ts", file="a.ts", line=line)], "medium")
+            self.assertEqual([x["location"] for x in result["kept"]], ["a.ts:41"])
+
+    def test_scenario_aliases(self):
+        for key in ("scenario", "failure_scenario", "description"):
+            with self.subTest(key=key):
+                item = {"severity": "high", "location": "a.ts:1", key: "empty input crashes"}
+                result = rules.filter_findings([item], "medium")
+                self.assertEqual(len(result["kept"]), 1)
+                self.assertEqual(result["kept"][0]["scenario"], "empty input crashes")
+        blank = {"severity": "high", "location": "a.ts:1", "failure_scenario": " ", "description": ""}
+        self.assertEqual(len(rules.filter_findings([blank], "medium")["dropped"]), 1)
 
     def test_stable_ids(self):
         items = [f("high", id="C-7"), f("high")]
@@ -177,6 +221,19 @@ class PreflightTest(unittest.TestCase):
     def test_bot_request_is_not_human(self):
         out = rules.preflight(pr(reviews=[review("lint-bot[bot]", "CHANGES_REQUESTED")]))
         self.assertEqual(ids(out), [])
+
+    def test_bot_without_suffix_counts_as_human(self):
+        # gh pr view --json reviews reports bot apps as bare logins ("coderabbitai").
+        # The documented limit: such a request refuses, which the user can override.
+        out = rules.preflight(pr(reviews=[review("coderabbitai", "CHANGES_REQUESTED")]))
+        self.assertEqual(ids(out), ["PF-REVIEW-001"])
+        self.assertEqual(out[0]["reviewers"], ["coderabbitai"])
+
+    def test_unknown_or_missing_state_stops(self):
+        for state in (None, "", "LOCKED", 3):
+            with self.subTest(state=state):
+                out = rules.preflight(pr(state=state))
+                self.assertEqual(ids(out), ["PF-STATE-001"])
 
     def test_review_decision_alone_refuses(self):
         self.assertEqual(ids(rules.preflight(pr(reviewDecision="CHANGES_REQUESTED"))), ["PF-REVIEW-001"])
@@ -283,12 +340,45 @@ class MergeMethodTest(unittest.TestCase):
         self.assertEqual(rules.merge_method(allowed, [None, "squash", "merge"])[0], "squash")
         self.assertEqual(rules.merge_method(allowed, ["merge", "squash"])[0], "merge")
 
-    def test_no_history_falls_back(self):
-        method, basis, out, _ = rules.merge_method({"squash": True, "merge": True, "rebase": True}, [None, None])
-        self.assertEqual((method, basis), ("merge", "default"))
-        self.assertEqual(ids(out), ["MM-DEFAULT-001"])
-        method, _, _, _ = rules.merge_method({"squash": True, "merge": False, "rebase": True}, [])
-        self.assertEqual(method, "squash")
+    def test_no_signal_is_indeterminate_never_a_guess(self):
+        for history in ([], [None, None]):
+            with self.subTest(history=history):
+                method, basis, out, _ = rules.merge_method({"squash": True, "merge": True, "rebase": True}, history)
+                self.assertEqual((method, basis), (None, "indeterminate"))
+                self.assertEqual(ids(out), ["MM-INDETERMINATE-001"])
+                self.assertTrue(rules.has_errors(out))
+        # History only for a method the repo no longer allows is no signal either.
+        method, basis, _, _ = rules.merge_method({"squash": True, "merge": False, "rebase": True}, ["merge"])
+        self.assertEqual((method, basis), (None, "indeterminate"))
+
+    def _classified(self, commits):
+        return [rules.classify_commit(*c) for c in commits]
+
+    def test_repo_styles(self):
+        allowed = {"squash": True, "merge": True, "rebase": True}
+        gh = ("GitHub", "noreply@github.com")
+        me = ("Dev", "dev@example.invalid")
+        rebase_repo = [(1, "fix: b", *gh), (1, "feat: a", *gh), (1, "chore: c", *gh)]
+        squash_repo = [(1, "fix: b (#9)", *gh), (1, "feat: a (#8)", *gh)]
+        merge_repo = [(2, "Merge pull request #9 from x/y", *gh), (1, "feat: inner", *me),
+                      (2, "Merge pull request #8 from x/z", *gh)]
+        mixed = [(1, "fix: b (#9)", *gh), (2, "Merge pull request #8", *gh), (1, "docs: x", *gh),
+                 (1, "feat: a (#7)", *gh)]
+        direct_pushes = [(1, "fix: b", *me), (1, "feat: a", *me)]
+        cases = [(rebase_repo, "rebase", "history"), (squash_repo, "squash", "history"),
+                 (merge_repo, "merge", "history"), (mixed, "squash", "history"),
+                 (direct_pushes, None, "indeterminate")]
+        for commits, expect, basis in cases:
+            with self.subTest(expect=expect):
+                method, got_basis, _, _ = rules.merge_method(allowed, self._classified(commits))
+                self.assertEqual((method, got_basis), (expect, basis))
+
+    def test_classify_rebase(self):
+        self.assertEqual(rules.classify_commit(1, "feat: a", "GitHub", "noreply@github.com"), "rebase")
+        self.assertIsNone(rules.classify_commit(1, "feat: a", "GitHub", "other@example.invalid"))
+        self.assertIsNone(rules.classify_commit(1, "feat: a", "Dev", "noreply@github.com"))
+        self.assertEqual(rules.classify_commit(1, "feat: a (#3)", "GitHub", "noreply@github.com"), "squash")
+        self.assertEqual(rules.classify_commit(2, "Merge", "GitHub", "noreply@github.com"), "merge")
 
     def test_disallowed_history_ignored(self):
         method, basis, _, _ = rules.merge_method({"squash": True, "merge": False, "rebase": True},

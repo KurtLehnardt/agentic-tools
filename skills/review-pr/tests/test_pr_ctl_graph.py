@@ -105,6 +105,34 @@ class MergeOrderTest(unittest.TestCase):
         self.assertEqual(result["depends_on"][2], [])
         self.assertEqual(ids(result["findings"]), ["INV-BASE-001"])
 
+    def test_release_pr_with_default_head_does_not_reorder(self):
+        # A release PR (head main, base production) plus two PRs targeting main.
+        prs = [pr(5, "main", base="production"), pr(12, "feat/a"), pr(14, "feat/b")]
+        result = graph.merge_order(prs, "main")
+        self.assertEqual(result["order"], [5, 12, 14])
+        self.assertEqual(result["retarget"], [])
+        self.assertEqual(result["depends_on"], {5: [], 12: [], 14: []})
+        self.assertEqual(result["cycles"], [])
+
+    def test_release_pr_blocked_by_feature_prs_is_not_a_cycle(self):
+        prs = [pr(5, "main", base="production", declared=[12, 14]), pr(12, "feat/a"), pr(14, "feat/b"),
+               pr(20, "feat/c")]
+        result = graph.merge_order(prs, "main")
+        self.assertEqual(result["cycles"], [])
+        self.assertEqual(result["blocked_by_cycle"], [])
+        self.assertEqual(result["order"], [12, 14, 5, 20])
+        self.assertEqual(result["retarget"], [])
+
+    def test_pr_targeting_default_never_gets_a_base_edge(self):
+        # Even if another open PR somehow has the default branch as its head.
+        prs = [pr(1, "main", base="release"), pr(2, "x")]
+        self.assertEqual(graph.merge_order(prs, "main")["depends_on"][2], [])
+
+    def test_incomplete_inventory_reports_unknown_dependency_distinctly(self):
+        result = graph.merge_order([pr(5, "a", declared=[4])], "main", complete=False)
+        self.assertEqual(ids(result["findings"]), ["INV-DEPS-003"])
+        self.assertNotIn("not open", result["findings"][0]["message"])
+
     def test_unknown_base_warns(self):
         result = graph.merge_order([pr(1, "x", base="release/1.0")], "main")
         self.assertEqual(ids(result["findings"]), ["INV-BASE-001"])

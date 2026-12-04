@@ -34,11 +34,62 @@ def _lines(data):
     return [m.group(0) for m in _LINE_RE.finditer(data)]
 
 
+_C_ESCAPES = {ord("a"): 7, ord("b"): 8, ord("t"): 9, ord("n"): 10, ord("v"): 11, ord("f"): 12, ord("r"): 13,
+              ord('"'): 34, ord("\\"): 92}
+
+
+def _unquote_c(raw):
+    """Undo git's C-style path quoting ("\\303\\251" octal bytes, \\t, \\", ...)."""
+    out = bytearray()
+    i = 0
+    while i < len(raw):
+        byte = raw[i]
+        if byte == 92 and i + 1 < len(raw):
+            nxt = raw[i + 1]
+            digits = raw[i + 1:i + 4]
+            if len(digits) == 3 and all(48 <= b <= 55 for b in digits):
+                out.append(int(raw[i + 1:i + 4], 8) & 0xFF)
+                i += 4
+                continue
+            if nxt in _C_ESCAPES:
+                out.append(_C_ESCAPES[nxt])
+                i += 2
+                continue
+        out.append(byte)
+        i += 1
+    return bytes(out)
+
+
 def _decode_path(raw):
-    text = raw.decode("utf-8", "replace").rstrip("\r\n")
-    if len(text) >= 2 and text.startswith('"') and text.endswith('"'):
-        text = text[1:-1]
-    return text
+    raw = raw.rstrip(b"\r\n")
+    if raw.endswith(b"\t"):
+        raw = raw[:-1]
+    if len(raw) >= 2 and raw.startswith(b'"') and raw.endswith(b'"'):
+        raw = _unquote_c(raw[1:-1])
+    return raw.decode("utf-8", "replace")
+
+
+def _header_path(raw):
+    """The new path from a ``diff --git a/X b/Y`` header without ---/+++ lines."""
+    raw = raw.rstrip(b"\r\n")
+    if raw.startswith(b'"'):
+        # Quoted paths: "a/..." "b/..." or a/... "b/..."; the second token is the new path.
+        end = raw.rfind(b' "b/')
+        if end >= 0:
+            return _strip_prefix(_decode_path(raw[end + 1:]))
+    text = raw.decode("utf-8", "replace")
+    # Unquoted and unrenamed: "a/P b/P" splits exactly in the middle, even when P has spaces.
+    if text.startswith("a/") and len(text) % 2 == 1:
+        half = len(text) // 2
+        left, sep, right = text[:half], text[half], text[half + 1:]
+        if sep == " " and right.startswith("b/") and left[2:] == right[2:]:
+            return left[2:]
+    if raw.endswith(b'"'):
+        start = raw.rfind(b' "')
+        if start >= 0:
+            return _strip_prefix(_decode_path(raw[start + 1:]))
+    cut = text.rfind(" b/")
+    return text[cut + 3:] if cut >= 0 else text
 
 
 def _strip_prefix(text):
@@ -106,9 +157,7 @@ def _describe(lines, has_header):
         elif line.startswith(b"Binary files ") or line.startswith(b"GIT binary patch"):
             binary = True
     if path is None and has_header:
-        header = _decode_path(lines[0][len(b"diff --git "):])
-        cut = header.rfind(" b/")
-        path = header[cut + 3:] if cut >= 0 else (old_path or header)
+        path = _header_path(lines[0][len(b"diff --git "):]) or old_path
     if path is None:
         path = old_path
     data = b"".join(lines)

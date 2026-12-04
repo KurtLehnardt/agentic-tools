@@ -100,8 +100,13 @@ def _check_api_get(rest):
         raise ReadOnlyViolation("api calls must say --method GET")
 
 
+# Variables that would make gh write colour codes or TTY formatting into output
+# that pr-ctl parses.
+_DROPPED_ENV = ("CLICOLOR_FORCE", "GH_FORCE_TTY", "FORCE_COLOR")
+
+
 def gh_env():
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if k not in _DROPPED_ENV}
     env.update(GH_PROMPT_DISABLED="1", GH_NO_UPDATE_NOTIFIER="1", GH_PAGER="cat",
                PAGER="cat", NO_COLOR="1", CLICOLOR="0", GH_SPINNER_DISABLED="1")
     return env

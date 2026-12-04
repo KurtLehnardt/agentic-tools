@@ -4,8 +4,10 @@ A PR depends on another open PR when:
 
 - base: its base branch is the head branch of that PR (a stacked PR). Only
   same-repository PRs can provide a base, because a fork's head branch is not a
-  branch of this repository. This is the rule in review-prs Phase 1: "PRs
-  targeting other PR branches must wait".
+  branch of this repository. A PR that targets the default branch never gets a
+  base edge, and a PR whose head is the default branch (a release PR such as
+  main -> production) never provides one. This is the rule in review-prs
+  Phase 1: "PRs targeting other PR branches must wait".
 - declared: its body has a line such as "Depends on #12" or "Blocked by: PR #12,
   #14", or the caller passed ``--depends A:B``. Only PR numbers are extracted
   from the body; no other body text is used.
@@ -85,11 +87,13 @@ def _strongly_connected(nodes, graph):
     return components
 
 
-def merge_order(prs, default_branch, extra_depends=()):
+def merge_order(prs, default_branch, extra_depends=(), complete=True):
     """Compute the merge order.
 
     ``prs``: list of dicts with number, base, head, cross_repo, declared (list of
     PR numbers). ``extra_depends``: (a, b) pairs meaning PR a depends on PR b.
+    ``complete``: False when the inventory could not read every open PR, so a
+    dependency on an unknown PR may be on an open PR that was not read.
 
     Returns a dict with ``order``, ``cycles``, ``blocked_by_cycle``,
     ``depends_on`` (number -> list of {"pr", "kind"}), ``retarget`` (numbers
@@ -104,12 +108,14 @@ def merge_order(prs, default_branch, extra_depends=()):
 
     heads = {}
     for p in prs:
-        if not p.get("cross_repo"):
+        if not p.get("cross_repo") and p.get("head") != default_branch:
             heads.setdefault(p.get("head"), []).append(p["number"])
 
     retarget = []
     for n in numbers:
         p = by_number[n]
+        if p.get("base") == default_branch:
+            continue
         providers = [b for b in heads.get(p.get("base"), []) if b != n]
         for b in providers:
             edges[n][b] = "base"
@@ -125,6 +131,11 @@ def merge_order(prs, default_branch, extra_depends=()):
         if a not in open_set:
             out.append(finding("INV-DEPS-002", "warning",
                                "--depends names a PR that is not open; ignored.", pr=a, depends_on=b))
+            continue
+        if b not in open_set and not complete:
+            out.append(finding("INV-DEPS-003", "warning",
+                               "Declared dependency on a PR that was not read (more than 100 PRs are open); "
+                               "it may still be open.", pr=a, depends_on=b))
             continue
         if b not in open_set:
             out.append(finding("INV-DEPS-001", "info",

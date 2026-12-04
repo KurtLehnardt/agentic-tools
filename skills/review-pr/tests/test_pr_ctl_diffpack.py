@@ -5,6 +5,7 @@ import hashlib
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 
@@ -137,6 +138,29 @@ class PackTest(unittest.TestCase):
         data = file_diff(path, 1)
         _, files, _ = diffpack.pack(data)
         self.assertEqual(files[0]["path"], path)
+
+    def test_header_only_paths_with_spaces_and_quotes(self):
+        data = (b"diff --git a/a b/c b/a b/c\nBinary files a/a b/c and b/a b/c differ\n"
+                b'diff --git "a/caf\\303\\251.png" "b/caf\\303\\251.png"\nBinary files differ\n'
+                b'diff --git a/x.txt "b/tab\\there.txt"\nsimilarity index 100%\n')
+        paths = [s["path"] for s in diffpack.split_sections(data)]
+        self.assertEqual(paths, ["a b/c", "café.png", "tab\there.txt"])
+
+    def test_quoted_plus_header_is_unquoted(self):
+        data = (b'diff --git "a/caf\\303\\251" "b/caf\\303\\251"\n--- "a/caf\\303\\251"\n+++ "b/caf\\303\\251"\n'
+                b"@@ -1 +1 @@\n-a\n+b\n")
+        self.assertEqual(diffpack.split_sections(data)[0]["path"], "café")
+
+    def test_reassembly_check_catches_a_lost_byte(self):
+        real = diffpack._pieces
+
+        def lossy(data, limit):
+            pieces = real(data, limit)
+            return pieces[:-1] + [pieces[-1][:-1]]
+
+        with mock.patch.object(diffpack, "_pieces", side_effect=lossy):
+            with self.assertRaises(diffpack.PackError):
+                diffpack.pack(file_diff("a.py", 5))
 
     def test_chunk_content_is_lossless(self):
         self.assertEqual(diffpack.chunk_content("é\n".encode()), {"encoding": "utf-8", "content": "é\n"})
